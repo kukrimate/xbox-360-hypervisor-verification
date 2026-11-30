@@ -1,0 +1,787 @@
+//! Dafny text for a routine, structured (doc/pcvr-design.md): flatten → SSA → opt → structure →
+//! one method with `while` loops. Every SSA value is a local assigned once per execution (or
+//! inlined when it is used once in an expression); a φ is a local assigned by the parallel copies
+//! on the edges into its block.
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::bb::{self, Block, Func, Guard, Info, E, S, T, V};
+use crate::ir::{self, Contract, Opk, Stmt as IStmt};
+use crate::lift::creg;
+use crate::legacy::{slot_name, Opts};
+use crate::ops;
+use crate::opt;
+use crate::pcode::{ea_of, Program, Res};
+use crate::slots::Slot;
+use crate::spec::{idents, subst, Routine};
+use crate::ssa::{self, SV};
+use crate::structure::{self, Code};
+
+fn name(x: &SV) -> String {
+    let (v, k) = x;
+    match v {
+        V::Reg(r) if *k == 0 && r == "ret" => "ret".into(),
+        V::Reg(r) => format!("{r}_{k}"),
+        V::Tmp(t) => format!("u{t:x}_{k}"),
+        V::Slot(s) => format!("{}_{k}", slot_name(*s)),
+        V::Own => format!("own_{k}"),
+        V::OwnNext => format!("on_{k}"),
+        V::Mem => format!("mem_{k}"),
+        V::Entry(r) => format!("{r}_0"),
+    }
+}
+
+fn ty(v: &V) -> &'static str {
+    match v {
+        V::Own | V::OwnNext => "bv16",
+        V::Mem => "Mem",
+        _ => "bv64",
+    }
+}
+
+struct R<'a> {
+    inl: &'a BTreeMap<SV, E<SV>>,
+}
+
+impl R<'_> {
+    fn e(&self, e: &E<SV>) -> String {
+        match e {
+            E::Var(x) => match self.inl.get(x) {
+                Some(d) => self.e(d),
+                None => name(x),
+            },
+            E::Const(c) => ops::konst(*c),
+            E::Fun("Load", a) => match &a[2] {
+                E::Const(n) => format!("Load({}, {}, {n})", self.e(&a[0]), self.e(&a[1])),
+                _ => unreachable!(),
+            },
+            E::Fun(n, a) => format!("{n}({})", a.iter().map(|x| self.e(x)).collect::<Vec<_>>().join(", ")),
+            E::Op(Opk::Bin("+", 8), a) if matches!(a[1], E::Const(c) if c >= 1 << 63) => {
+                let E::Const(c) = a[1] else { unreachable!() };
+                format!("({} - {})", self.e(&a[0]), ops::konst(0u64.wrapping_sub(c)))
+            }
+            E::Op(k, a) => {
+                let a: Vec<String> = a.iter().map(|x| self.e(x)).collect();
+                match *k {
+                    Opk::Trunc(s) => ops::trunc(s, &a[0]),
+                    Opk::Bin(o, s) => ops::bin(o, s, &a[0], &a[1]),
+                    Opk::Div(s) => ops::div(s, &a[0], &a[1]),
+                    Opk::Negate(s) => ops::negate(s, &a[0]),
+                    Opk::TwoComp(s) => ops::twocomp(s, &a[0]),
+                    Opk::Cmp(o, s) => ops::cmp(o, s, &a[0], &a[1]),
+                    Opk::SLess(s) => ops::sless(s, &a[0], &a[1]),
+                    Opk::Carry(s) => ops::carry(s, &a[0], &a[1]),
+                    Opk::Shift(o, s) => ops::shift(o, s, &a[0], &a[1]),
+                    Opk::SRight(s) => ops::sright(s, &a[0], &a[1]),
+                    Opk::ZExt(i, o) => ops::zext(i, o, &a[0]),
+                    Opk::SExt(i, o) => ops::sext(i, o, &a[0]),
+                    Opk::SubPiece(i, c, o) => ops::subpiece(i, c, o, &a[0]),
+                    Opk::BoolNegate => ops::bool_negate(&a[0]),
+                    Opk::BoolBin(o) => ops::bool_bin(o, &a[0], &a[1]),
+                    Opk::RegRd(sh, sz) => ops::regrd(sh, sz, &a[0]),
+                    Opk::RegWr(rs, sh, sz) => ops::regwr(rs, sh, sz, &a[0], &a[1]),
+                }
+            }
+        }
+    }
+
+    /// a condition: the value is nonzero
+    fn cond(&self, e: &E<SV>) -> String {
+        match e {
+            E::Var(x) if self.inl.contains_key(x) => self.cond(&self.inl[x]),
+            E::Op(Opk::Cmp(o, 8), a) => format!("{} {o} {}", self.e(&a[0]), self.e(&a[1])),
+            _ => format!("{} != 0", self.e(e)),
+        }
+    }
+}
+
+/// spec text with its variables renamed
+fn spec_text(t: &str, xs: &[(String, SV)]) -> String {
+    let m: BTreeMap<&str, String> = xs.iter().map(|(n, x)| (n.as_str(), name(x))).collect();
+    subst(t, |w| m.get(w).cloned())
+}
+
+fn isin(v: &str, s: &BTreeSet<u64>) -> String {
+    if s.is_empty() {
+        return "false".into();
+    }
+    s.iter().map(|p| format!("{v} == 0x{p:x}")).collect::<Vec<_>>().join(" || ")
+}
+
+struct W<'a> {
+    n: String,
+    f: &'a Func<SV>,
+    preds: Vec<Vec<usize>>,
+    r: R<'a>,
+    hl: String,
+    hn: String,
+    frame: String,
+    writes: Option<(String, String)>,
+    lifted: bool,
+    /// an interrupt vector: KeptV, EnvV (doc/pcvr-design.md, Interrupt vectors)
+    vector: bool,
+    contracts: &'a BTreeMap<String, Contract>,
+    /// the invariant conjuncts of each loop header
+    invs: BTreeMap<usize, Vec<String>>,
+    /// the postcondition's conjuncts, asserted at each return
+    posts: Vec<String>,
+    /// the block being rendered is a loop header (its Inv statements are the loop's invariants)
+    at_header: bool,
+    out: Vec<String>,
+}
+
+impl W<'_> {
+    fn line(&mut self, ind: usize, s: String) {
+        self.out.push(format!("{}{s}", "  ".repeat(ind)));
+    }
+
+    fn stmt(&mut self, s: &S<SV>, pc: u64, ind: usize) {
+        let (hl, hn, nn) = (self.hl.clone(), self.hn.clone(), self.n.clone());
+        let e = |w: &Self, x: &E<SV>| w.r.e(x);
+        match s {
+            S::Comment(c) => self.line(ind, format!("// {c}")),
+            S::Split => self.line(ind, "assert {:split_here} true;".into()),
+            S::Set(x, v) => {
+                if !self.r.inl.contains_key(x) {
+                    let l = format!("{} := {};", name(x), e(self, v));
+                    self.line(ind, l)
+                }
+            }
+            S::Load { dst, n, ea, mem } => {
+                let out = if self.lifted { format!(" assert {nn}_Out(la, {n}, r1_0);") } else { String::new() };
+                let l = format!("{{ var la := RealAddr({});{out} {} := Load({}, la, {n}); }}", e(self, ea), name(dst), name(mem));
+                self.line(ind, l)
+            }
+            S::Store { pc, n, ea, v, guard, own, mem, out } => {
+                let own = name(own);
+                let g = match (guard, &self.writes) {
+                    (Guard::Frame, _) => format!("FrameStore(h1, 0x{pc:x}, {own}, r1_0, {}, ea, {n});", self.frame),
+                    (Guard::Plain, Some((d, wn))) => format!("RangeStore(h1, {d}, {wn}, ea, {n}, 0x{pc:x}, {own});"),
+                    (Guard::Plain, None) => format!("assert StoreOK(h1, 0x{pc:x}, {own}, {hl}, {hn}, ra, {n}) by {{ reveal StoreOK(); }}"),
+                };
+                let l = vec![
+                    "{".to_string(),
+                    format!("  var ea: bv64 := {}; var ra := RealAddr(ea); var v: bv64 := {};", e(self, ea), e(self, v)),
+                    format!("  {g}  // Guar"),
+                    if self.lifted { format!("  assert {nn}_Out(ra, {n}, r1_0);  // misses the frame") } else { String::new() },
+                    if self.vector {
+                        format!("  KeptVStore(h1, 0x{pc:x}, {own}, mem_0, {}, ra, {n}, {n}, v);", name(mem))
+                    } else {
+                        format!("  KeptStore(h1, 0x{pc:x}, {own}, {hl}, {hn}, mem_0, {}, ra, {n}, {n}, v);", name(mem))
+                    },
+                    format!("  {} := Store({}, ra, {n}, v);", name(out), name(mem)),
+                    "}".to_string(),
+                ];
+                for x in l.into_iter().filter(|x| !x.is_empty()) {
+                    self.line(ind, x)
+                }
+            }
+            S::Zero { pc, ea, own, mem, out } => {
+                let own = name(own);
+                let l = vec![
+                    "{".to_string(),
+                    format!("  var line := RealAddr({} & !127);", e(self, ea)),
+                    format!("  assert StoreOK(h1, 0x{pc:x}, {own}, {hl}, {hn}, line, 128) by {{ reveal StoreOK(); }}  // Guar"),
+                    if self.lifted { format!("  assert {nn}_Out(line, 128, r1_0);  // misses the frame") } else { String::new() },
+                    if self.vector {
+                        format!("  KeptVZero(h1, 0x{pc:x}, {own}, mem_0, {}, line, 128);", name(mem))
+                    } else {
+                        format!("  KeptZero(h1, 0x{pc:x}, {own}, {hl}, {hn}, mem_0, {}, line, 128);", name(mem))
+                    },
+                    format!("  {} := Zero({}, line, 128);", name(out), name(mem)),
+                    "}".to_string(),
+                ];
+                for x in l.into_iter().filter(|x| !x.is_empty()) {
+                    self.line(ind, x)
+                }
+            }
+            S::FrameGuard { pc, n, kk, own } => {
+                // j = F + kk: the slot's offset from the frame's bottom (in the frame: checked at translation)
+                let f = crate::legacy::parse_num(&self.frame).expect("a lifted slot store has a frame") as i64;
+                let l = format!("SlotStore(h1, 0x{pc:x}, {}, r1_0, {}, {:#x}, {n});  // Guar of the lifted slot store", name(own), self.frame, f + kk);
+                self.line(ind, l)
+            }
+            S::Assert(c, why) => {
+                let l = format!("assert {};  // {why}", self.r.cond(c));
+                self.line(ind, l)
+            }
+            S::NonZero(x, z) => {
+                let l = format!("assert {} & Mask({z}) != 0;  // step defined", e(self, x));
+                self.line(ind, l)
+            }
+            S::Call { name: cn, ret, params, outs } => {
+                let c = &self.contracts[cn];
+                let m: BTreeMap<&str, String> = c.params.iter().zip(params.iter()).map(|(p, x)| (p.as_str(), name(x))).collect();
+                let h = |t: &str| subst(t, |w| m.get(w).cloned());
+                let (mem_in, mem_out) = (name(params.last().unwrap()), name(outs.last().unwrap()));
+                let args: Vec<String> = params.iter().map(name).collect();
+                let outs: Vec<String> = outs.iter().map(name).collect();
+                let l = vec![
+                    "{".to_string(),
+                    format!("  var c_lo: bv64 := {}; var c_len: bv64 := {};", h(&c.hole.0), h(&c.hole.1)),
+                    format!("  {} := {cn}(h1, {}, {});  // by contract", outs.join(", "), name(ret), args.join(", ")),
+                    format!("  KeptCall(h1, {hl}, {hn}, c_lo, c_len, mem_0, {mem_in}, {mem_out});"),
+                    format!("  KeptStackX(h1, c_lo, c_len, {mem_in}, {mem_out});"),
+                    if self.lifted { format!("  assert {nn}_Miss(c_lo, c_len, r1_0);  // the frame lies outside the callee's hole") } else { String::new() },
+                    "}".to_string(),
+                ];
+                for x in l.into_iter().filter(|x| !x.is_empty()) {
+                    self.line(ind, x)
+                }
+            }
+            S::Env { own, mem, out } => {
+                let l = if self.vector {
+                    format!("{} := EnvV({m}); KeptVEnv(mem_0, {m}, {});", name(out), name(out), m = name(mem))
+                } else {
+                    format!("{} := Env(h1, {o}, {m}); KeptEnv(h1, {o}, {hl}, {hn}, mem_0, {m}, {});", name(out), name(out), o = name(own), m = name(mem))
+                };
+                self.line(ind, l)
+            }
+            S::Hint(t, xs) => {
+                let l = format!("{}  // hint", spec_text(t, xs));
+                self.line(ind, l)
+            }
+            // at a loop header: the loop's invariants (rendered on the while); elsewhere a checked fact,
+            // assumed by the basic blocks after it
+            S::Inv(ts, xs) if !self.at_header => {
+                for t in ts {
+                    let l = format!("assert ({});  // spec fact", spec_text(t, xs));
+                    self.line(ind, l)
+                }
+            }
+            S::Inv(..) => {}
+            S::Noop(i) => self.line(ind, format!("// userop {i}: no effect (A1)")),
+            S::Unmodelled(i) => self.line(ind, format!("assert false;  // userop {i} is not modelled")),
+        }
+        let _ = pc;
+    }
+
+    fn code(&mut self, c: &Code, ind: usize) {
+        match c {
+            Code::Seq(v) => v.iter().for_each(|x| self.code(x, ind)),
+            Code::Block(b) => {
+                let pc = self.f.ea.get(b).copied().unwrap_or(0);
+                let stmts = self.f.blocks[*b].stmts.clone();
+                self.at_header = self.invs.contains_key(b);
+                for s in &stmts {
+                    self.stmt(s, pc, ind);
+                }
+            }
+            Code::If(b, x, y) => {
+                let T::If(cnd, ..) = &self.f.blocks[*b].term else { unreachable!() };
+                let l = format!("if {} {{", self.r.cond(cnd));
+                self.line(ind, l);
+                self.code(x, ind + 1);
+                self.line(ind, "} else {".into());
+                self.code(y, ind + 1);
+                self.line(ind, "}".into());
+            }
+            Code::Loop(b, body) => {
+                // the invariants on entry: a verification condition of their own
+                self.line(ind, "assert {:split_here} true;".into());
+                self.line(ind, format!("label l{b}:"));
+                self.line(ind, "while true".into());
+                for i in self.invs.get(b).cloned().unwrap_or_default() {
+                    self.line(ind + 1, format!("invariant {i}"));
+                }
+                self.line(ind + 1, "decreases *".into());
+                self.line(ind, "{".into());
+                self.code(body, ind + 1);
+                self.line(ind, "}".into());
+            }
+            Code::Labeled(b, body) => {
+                self.line(ind, format!("label b{b}: {{"));
+                self.code(body, ind + 1);
+                self.line(ind, "}".into());
+            }
+            Code::Edge(from, to) => {
+                let j: Vec<usize> = (0..self.preds[*to].len()).filter(|&j| self.preds[*to][j] == *from).collect();
+                let phis = &self.f.blocks[*to].phis;
+                if !phis.is_empty() {
+                    // an If whose two arms go to the same block: the operands agree (one edge)
+                    let j = j[0];
+                    let d: Vec<String> = phis.iter().map(|p| name(&p.0)).collect();
+                    let a: Vec<String> = phis.iter().map(|p| self.r.e(&E::Var(p.1[j].clone()))).collect();
+                    let l = format!("{} := {};", d.join(", "), a.join(", "));
+                    self.line(ind, l);
+                }
+            }
+            Code::Continue(b) => {
+                // re-establishing the loop's invariants: a verification condition of its own
+                self.line(ind, "assert {:split_here} true;".into());
+                self.line(ind, format!("continue l{b};"))
+            }
+            Code::Break(b) => self.line(ind, format!("break b{b};")),
+            Code::Ret(b) => {
+                let T::Ret(xs) = &self.f.blocks[*b].term else { unreachable!() };
+                let d: Vec<String> = xs.iter().map(|(v, _)| match v {
+                    V::Reg(r) => r.clone(),
+                    V::Own => "own".into(),
+                    V::Mem => "mem".into(),
+                    _ => unreachable!(),
+                }).collect();
+                let a: Vec<String> = xs.iter().map(|(_, x)| self.r.e(&E::Var(x.clone()))).collect();
+                let l = format!("{} := {};", d.join(", "), a.join(", "));
+                self.line(ind, l);
+                // the postcondition on this path: a verification condition of its own
+                self.line(ind, "assert {:split_here} true;".into());
+                for p in self.posts.clone() {
+                    self.line(ind, format!("assert {p};  // postcondition"));
+                }
+                self.line(ind, "return;".into());
+            }
+        }
+    }
+}
+
+/// uses of each SSA value: (inside expressions, as a plain variable operand)
+fn uses(f: &Func<SV>) -> (BTreeMap<SV, usize>, BTreeSet<SV>) {
+    let mut ex: BTreeMap<SV, usize> = BTreeMap::new();
+    let mut other = BTreeSet::new();
+    let in_e = |e: &E<SV>, ex: &mut BTreeMap<SV, usize>| {
+        let mut v = vec![];
+        bb::reads(e, &mut v);
+        for x in v {
+            *ex.entry(x).or_default() += 1;
+        }
+    };
+    for b in &f.blocks {
+        for (_, a) in &b.phis {
+            other.extend(a.iter().cloned());
+        }
+        for s in &b.stmts {
+            match s {
+                S::Set(_, e) | S::Assert(e, _) | S::NonZero(e, _) => in_e(e, &mut ex),
+                S::Load { ea, mem, .. } => {
+                    in_e(ea, &mut ex);
+                    other.insert(mem.clone());
+                }
+                S::Store { ea, v, own, mem, .. } => {
+                    in_e(ea, &mut ex);
+                    in_e(v, &mut ex);
+                    other.extend([own.clone(), mem.clone()]);
+                }
+                S::Zero { ea, own, mem, .. } => {
+                    in_e(ea, &mut ex);
+                    other.extend([own.clone(), mem.clone()]);
+                }
+                S::FrameGuard { own, .. } => {
+                    other.insert(own.clone());
+                }
+                S::Call { ret, params, .. } => {
+                    other.insert(ret.clone());
+                    other.extend(params.iter().cloned());
+                }
+                S::Env { own, mem, .. } => other.extend([own.clone(), mem.clone()]),
+                S::Hint(_, xs) | S::Inv(_, xs) => other.extend(xs.iter().map(|x| x.1.clone())),
+                _ => {}
+            }
+        }
+        match &b.term {
+            T::If(c, ..) => in_e(c, &mut ex),
+            T::Ret(xs) => other.extend(xs.iter().map(|x| x.1.clone())),
+            T::Goto(_) => {}
+        }
+    }
+    (ex, other)
+}
+
+pub struct Stats {
+    pub blocks: usize,
+    pub values: usize,
+    pub phis: usize,
+    pub lint: Vec<String>,
+    /// for the differential test: the flat CFG, its SSA form, the optimized SSA
+    pub stages: (Func<V>, Func<SV>, Func<SV>),
+    /// the width mask of each register (the optimizer's `vbits`)
+    pub widths: BTreeMap<String, u64>,
+}
+
+pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &BTreeMap<String, Contract>, _o: &Opts) -> Res<(String, Contract, Stats)> {
+    let n = &r.name;
+    let lifted = !slots.is_empty();
+    // the registers: read, written, mentioned (as legacy.rs)
+    let (mut rd, mut wr) = (BTreeSet::new(), BTreeSet::new());
+    for x in cfg.insns.values() {
+        ir::vars(&x.body, &mut rd, &mut wr);
+    }
+    let reg = |v: &ir::Var| if let ir::Var::Reg(n) = v { Some(n.clone()) } else { None };
+    let mut used: BTreeSet<String> = rd.iter().chain(wr.iter()).filter_map(reg).collect();
+    let mut written: BTreeSet<String> = wr.iter().filter_map(reg).collect();
+    fn calls(ss: &[IStmt], out: &mut Vec<String>) {
+        for s in ss {
+            match s {
+                IStmt::Call(c) => out.push(c.clone()),
+                IStmt::If(_, a, b) => {
+                    calls(a, out);
+                    calls(b, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    for x in cfg.insns.values() {
+        let mut cs = vec![];
+        calls(&x.body, &mut cs);
+        for c in cs {
+            let c = &contracts[&c];
+            used.extend(c.params.iter().cloned());
+            used.extend(c.outs.iter().cloned());
+            written.extend(c.outs.iter().cloned());
+            if lifted && c.mentions_mem {
+                return Err(format!("{n}: callee {} mentions mem in its contract: not allowed with lifted slots (A13)", c.name));
+            }
+        }
+    }
+    if cfg.insns.keys().any(|pc| [0x1bc, 0x1e8].contains(pc)) {
+        used.extend(["RESERVE".to_string(), "r3".to_string()]);
+    }
+    if r.vector && (!r.calls.is_empty() || r.hole.is_some() || r.frame.is_some() || r.writes.is_some() || lifted) {
+        return Err(format!("{n}: a vector has no calls, hole, frame, writes or lifted slots"));
+    }
+    let canon: BTreeSet<&str> = p.canon.iter().map(|c| c.2.as_str()).collect();
+    let mut spec_txt: Vec<&str> = r.requires.iter().chain(r.ensures.iter()).map(|s| s.as_str()).collect();
+    if let Some((a, b)) = &r.hole {
+        spec_txt.extend([a.as_str(), b.as_str()]);
+    }
+    for l in r.loops.values() {
+        spec_txt.extend(l.inv.iter().map(|s| s.as_str()));
+    }
+    for t in spec_txt {
+        used.extend(idents(t).into_iter().filter(|w| canon.contains(w.as_str())));
+    }
+    used.insert("LR".into());
+    let f: Vec<String> = used.into_iter().collect();
+    let written: Vec<String> = written.into_iter().collect();
+    let sizes: BTreeMap<String, u64> = p.canon.iter().map(|c| (c.2.clone(), c.1)).collect();
+    let mut modmask: BTreeMap<String, u64> = BTreeMap::new();
+    for m in &r.modifies {
+        let &(o_, s_) = p.regs.get(m).ok_or(format!("modifies: unknown register {m}"))?;
+        let (cn, co, cs) = creg(p, o_, s_)?;
+        *modmask.entry(cn).or_default() |= ops::mask(s_) << (8 * (co + cs - o_ - s_));
+    }
+    // a register's frame fact, over its value `x` and entry value `x0`
+    let frame = |reg: &str, x: &str, x0: &str| -> Option<String> {
+        let full = ops::mask(sizes[reg]);
+        let mm = modmask.get(reg).copied().unwrap_or(0);
+        if mm == full {
+            None
+        } else if mm == 0 {
+            Some(format!("{x} == {x0}"))
+        } else {
+            Some(format!("({x} ^ {x0}) & 0x{:x} == 0", full & !mm))
+        }
+    };
+    let slot_names: Vec<String> = slots.iter().map(|s| slot_name(s.0)).collect();
+    for e in r.ensures.iter().chain(r.ghost.iter()) {
+        if lifted && idents(e).iter().any(|w| w == "mem" || slot_names.contains(w)) {
+            return Err(format!("{n}: the postcondition may not mention mem or slots with lifted slots (A13): {e}"));
+        }
+    }
+    let fset: BTreeSet<&str> = f.iter().map(|s| s.as_str()).collect();
+    // spec text at the entry (requires, hole): X → X_0
+    let at_entry = |e: &str| {
+        subst(e, |w| {
+            if fset.contains(w) || w == "own" || w == "mem" {
+                Some(format!("{w}_0"))
+            } else {
+                None
+            }
+        })
+    };
+    // spec text at the exit (ensures, ghost): written X → X (out-parameter), others X_0
+    let wset: BTreeSet<&str> = written.iter().map(|s| s.as_str()).collect();
+    let at_exit = |e: &str| subst(e, |w| if fset.contains(w) && !wset.contains(w) { Some(format!("{w}_0")) } else { None });
+    let hole = r.hole.clone().unwrap_or(("0".into(), "0".into()));
+    let (hl, hn) = (at_entry(&hole.0), at_entry(&hole.1));
+    // flatten
+    let loops: BTreeMap<u64, Vec<String>> = r
+        .loops
+        .iter()
+        .map(|(a, l)| {
+            let mut v = l.inv.clone();
+            v.push(l.ghost.clone().unwrap_or("own == own_0".into()));
+            (ea_of(*a), v)
+        })
+        .collect();
+    let snames: BTreeMap<String, i64> = slots.iter().map(|s| (slot_name(s.0), s.0)).collect();
+    let names = |w: &str| -> Option<V> {
+        if fset.contains(w) {
+            Some(V::Reg(w.into()))
+        } else if let Some(k) = snames.get(w) {
+            Some(V::Slot(*k))
+        } else if w == "own" {
+            Some(V::Own)
+        } else if w == "mem" {
+            Some(V::Mem)
+        } else {
+            None
+        }
+    };
+    let io = |c: &str| {
+        let k = &contracts[c];
+        (k.params.clone(), k.outs.clone())
+    };
+    let info = Info { entry: cfg.entry, outs: written.clone(), slots: slots.to_vec(), callee_io: &io, hints: &r.hints, loops, names: &names };
+    let flat = bb::flatten(cfg, &info)?;
+    let flat = ssa::rpo_renumber(&flat);
+    let idom = ssa::idoms(&flat);
+    ssa::check_reducible(&flat, &idom).map_err(|e| format!("{n}: {e}"))?;
+    let s = ssa::build(&flat, &idom);
+    let slot_n: BTreeMap<i64, u64> = slots.iter().copied().collect();
+    let vbits = |x: &SV| match &x.0 {
+        V::Reg(r) => sizes.get(r).map(|&s| ops::mask(s)).unwrap_or(u64::MAX),
+        V::Slot(k) => ops::mask(slot_n[k]),
+        V::Own | V::OwnNext => 0xffff,
+        _ => u64::MAX,
+    };
+    let fo = opt::optimize(&s, &vbits);
+    let stages = (flat.clone(), s.clone(), fo.clone());
+    let frame_n = r.frame.as_deref().and_then(crate::legacy::parse_num).unwrap_or(0);
+    for (i, a) in slots.iter().enumerate() {
+        let (lo, hi) = (a.0, a.0 + a.1 as i64);
+        if lo < -(frame_n as i64) || hi > 0 {
+            return Err(format!("{}: slot {lo:#x}+{} lies outside the frame of {frame_n:#x} bytes", r.name, a.1));
+        }
+        for b in &slots[i + 1..] {
+            if lo < b.0 + b.1 as i64 && b.0 < hi {
+                return Err(format!("{}: slots {:#x} and {:#x} overlap", r.name, a.0, b.0));
+            }
+        }
+    }
+    let lint = opt::lint(&fo, &vbits, frame_n);
+    // SCCP may have removed blocks: recompute the order facts on the optimized routine
+    let fo = renumber(&fo);
+    let idom = ssa::idoms(&fo);
+    let preds = bb::preds(&fo);
+    // inlining: values used once, inside an expression
+    let (ex, other) = uses(&fo);
+    let mut inl: BTreeMap<SV, E<SV>> = BTreeMap::new();
+    for b in &fo.blocks {
+        for st in &b.stmts {
+            if let S::Set(x, e) = st {
+                if ex.get(x) == Some(&1) && !other.contains(x) {
+                    inl.insert(x.clone(), e.clone());
+                }
+            }
+        }
+    }
+    // loop invariants: per header, the φs' automatic facts and the spec's
+    let saves: BTreeSet<&str> = r.saves.iter().map(|s| s.as_str()).collect();
+    let mut invs: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for (bi, b) in fo.blocks.iter().enumerate() {
+        if !preds[bi].iter().any(|&p| p >= bi) {
+            continue;
+        }
+        let mut v = vec![];
+        for (d, _) in &b.phis {
+            match &d.0 {
+                V::Mem if r.vector => v.push(format!("MemPostV(mem_0, {})", name(d))),
+                V::Mem => v.push(format!("MemPost(h1, {hl}, {hn}, mem_0, {})", name(d))),
+                V::Reg(rg) => {
+                    if sizes[rg] < 8 {
+                        v.push(format!("{} & !Mask({}) == 0", name(d), sizes[rg]));
+                    }
+                    if wset.contains(rg.as_str()) && !saves.contains(rg.as_str()) {
+                        v.extend(frame(rg, &name(d), &format!("{rg}_0")));
+                    }
+                }
+                _ => {}
+            }
+        }
+        for st in &b.stmts {
+            if let S::Inv(ts, xs) = st {
+                v.extend(ts.iter().map(|t| format!("({})", spec_text(t, xs))));
+            }
+        }
+        invs.insert(bi, v);
+    }
+    // the postcondition: in the header, and asserted at each return in a VC of its own (Dafny checks
+    // the ensures in the shared exit block, which Boogie puts in the split dominating every return)
+    let mut posts = vec![if r.vector { "MemPostV(mem_0, mem)".to_string() } else { format!("MemPost(h1, {hl}, {hn}, mem_0, mem)") }];
+    for x in written.iter().filter(|x| sizes[x.as_str()] < 8) {
+        posts.push(format!("{x} & !Mask({}) == 0", sizes[x.as_str()]));
+    }
+    for x in &written {
+        if let Some(fr) = frame(x, x, &format!("{x}_0")) {
+            posts.push(fr);
+        }
+    }
+    posts.push(at_exit(r.ghost.as_deref().unwrap_or("own == own_0")));
+    for e in &r.ensures {
+        posts.push(at_exit(e));
+    }
+    let r_ = R { inl: &inl };
+    let mut w = W {
+        posts: posts.clone(),
+        n: n.clone(),
+        f: &fo,
+        preds: preds.clone(),
+        r: r_,
+        hl: hl.clone(),
+        hn: hn.clone(),
+        frame: r.frame.clone().unwrap_or_default(),
+        writes: r.writes.as_ref().map(|(d, x)| (at_entry(d), at_entry(x))),
+        lifted,
+        vector: r.vector,
+        contracts,
+        invs,
+        at_header: false,
+        out: vec![],
+    };
+    let succ = |b: usize| fo.blocks[b].term.succs();
+    let is_if = |b: usize| matches!(fo.blocks[b].term, T::If(..));
+    let g = structure::G { succ: &succ, is_if: &is_if, preds: preds.clone(), idom };
+    let code = g.do_tree(0);
+    w.code(&code, 1);
+    let body = std::mem::take(&mut w.out);
+    // the text
+    let mut l: Vec<String> = vec![format!("// Generated by pcvr from {} -- do not edit.", r.file), String::new()];
+    if lifted {
+        // A13 over the frame [r1_0 - F, r1_0) as one interval; the slot layout is checked above, on constants
+        let fr = format!("RealAddr(r1_0 - 0x{frame_n:x}), 0x{frame_n:x}");
+        l.push(format!("predicate {n}_Out(q: bv64, n: bv64, r1_0: bv64) {{ Apart(q, n, {fr}) }}"));
+        l.push(format!("predicate {n}_Miss(lo: bv64, len: bv64, r1_0: bv64) {{ Clear(lo, len, {fr}) }}"));
+        l.push(String::new());
+    }
+    let internal: BTreeSet<u64> = cfg.insns.keys().copied().collect();
+    let retp = if r.vector { "" } else { "ret: bv64, " };
+    l.push(format!(
+        "method {n}(h1: bv64, {retp}{}, own_0: bv16, mem_0: Mem)",
+        f.iter().map(|x| format!("{x}_0: bv64")).collect::<Vec<_>>().join(", ")
+    ));
+    l.push(format!("  returns ({}own: bv16, mem: Mem)", written.iter().map(|x| format!("{x}: bv64, ")).collect::<String>()));
+    l.push("  requires ValidH1(h1) && J(mem_0) && JR(mem_0)".into());
+    if r.vector {
+        // no locks held at the interrupt: StoreOK with no hole is then FreeStore (the vector's guarantee)
+        l.push("  requires own_0 == 0".into());
+    } else {
+        l.push(format!("  requires !({})", isin("ret", &internal)));
+        l.push("  requires LR_0 == ret".into());
+    }
+    for x in f.iter().filter(|x| sizes[x.as_str()] < 8) {
+        l.push(format!("  requires {x}_0 & !Mask({}) == 0", sizes[x.as_str()]));
+    }
+    for e in &r.requires {
+        l.push(format!("  requires {}", at_entry(e)));
+    }
+    for p in &posts {
+        l.push(format!("  ensures {p}"));
+    }
+    l.push("  decreases *".into());
+    l.push("{".into());
+    let mut rev: Vec<String> = vec![if r.vector { "MemPostV" } else { "MemPost" }.into(), "Mask".into()];  // Mask: the simplifier relies on the mask facts
+    if lifted {
+        rev.extend([format!("{n}_Out"), format!("{n}_Miss"), "Apart".into(), "Clear".into(), "FrameOK".into()]);
+    }
+    rev.extend(r.reveal.iter().cloned());
+    l.push(format!("  hide *; reveal {};", rev.join(", ")));
+    // declarations: every value assigned in the body
+    let mut decl: BTreeSet<SV> = BTreeSet::new();
+    for b in &fo.blocks {
+        decl.extend(b.phis.iter().map(|p| p.0.clone()));
+        for st in &b.stmts {
+            match st {
+                S::Set(x, _) if !inl.contains_key(x) => {
+                    decl.insert(x.clone());
+                }
+                S::Load { dst: x, .. } | S::Store { out: x, .. } | S::Zero { out: x, .. } | S::Env { out: x, .. } => {
+                    decl.insert(x.clone());
+                }
+                S::Call { outs, .. } => decl.extend(outs.iter().cloned()),
+                _ => {}
+            }
+        }
+    }
+    let mut by_ty: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for x in &decl {
+        by_ty.entry(ty(&x.0)).or_default().push(name(x));
+    }
+    for (t, xs) in by_ty {
+        for chunk in xs.chunks(12) {
+            l.push(format!("  var {};", chunk.iter().map(|x| format!("{x}: {t}")).collect::<Vec<_>>().join(", ")));
+        }
+    }
+    if r.vector {
+        l.push("  KeptVRefl(mem_0);".into());
+    } else {
+        l.push(format!("  KeptRefl(h1, {hl}, {hn}, mem_0);"));
+    }
+    if lifted {
+        let fx = format!("0x{frame_n:x}");
+        l.push(format!("  assert FrameOK(h1, r1_0, {fx});  // the frame: on our stack (A16)"));
+    }
+    l.extend(body);
+    l.push("}".into());
+    let mentions_mem = r.requires.iter().chain(r.ensures.iter()).chain(r.ghost.iter()).any(|e| idents(e).iter().any(|w| w == "mem"));
+    let contract = Contract {
+        name: n.clone(),
+        entry: cfg.entry,
+        params: f.clone(),
+        outs: written.clone(),
+        hole: r.hole.clone().unwrap_or(("0".into(), "0".into())),
+        mentions_mem,
+    };
+    let widths = sizes.iter().map(|(r, &s)| (r.clone(), ops::mask(s))).collect();
+    let stats = Stats { blocks: fo.blocks.len(), values: decl.len() + inl.len(), phis: fo.blocks.iter().map(|b| b.phis.len()).sum(), lint, stages, widths };
+    Ok((l.join("\n") + "\n", contract, stats))
+}
+
+/// reverse-postorder renumbering for a routine in SSA (blocks may have been dropped)
+fn renumber(f: &Func<SV>) -> Func<SV> {
+    // the same DFS as ssa::rpo_renumber; φ operand order follows `preds`, which is recomputed from
+    // the new numbering, so the operands are permuted to match
+    let n = f.blocks.len();
+    let old_preds = bb::preds(f);
+    let mut seen = vec![false; n];
+    let mut post = vec![];
+    let mut stack = vec![(0usize, 0usize)];
+    seen[0] = true;
+    while let Some(&mut (b, ref mut i)) = stack.last_mut() {
+        let succ = f.blocks[b].term.succs();
+        if *i < succ.len() {
+            let s = succ[*i];
+            *i += 1;
+            if !seen[s] {
+                seen[s] = true;
+                stack.push((s, 0));
+            }
+        } else {
+            post.push(b);
+            stack.pop();
+        }
+    }
+    post.reverse();
+    let new: BTreeMap<usize, usize> = post.iter().enumerate().map(|(i, &b)| (b, i)).collect();
+    let mut blocks: Vec<Block<SV>> = post
+        .iter()
+        .map(|&b| {
+            let mut x = f.blocks[b].clone();
+            x.term = match x.term {
+                T::Goto(t) => T::Goto(new[&t]),
+                T::If(c, a, e) => T::If(c, new[&a], new[&e]),
+                r => r,
+            };
+            x
+        })
+        .collect();
+    let g = Func { blocks: blocks.clone(), ea: BTreeMap::new() };
+    let new_preds = bb::preds(&g);
+    for (nb, &ob) in post.iter().enumerate() {
+        // operand for new predecessor q (old number post[q]): its index in the old preds list,
+        // counting duplicates in order
+        let mut used = vec![false; old_preds[ob].len()];
+        let perm: Vec<usize> = new_preds[nb]
+            .iter()
+            .map(|&q| {
+                let j = (0..old_preds[ob].len()).find(|&j| !used[j] && old_preds[ob][j] == post[q]).unwrap();
+                used[j] = true;
+                j
+            })
+            .collect();
+        for p in &mut blocks[nb].phis {
+            p.1 = perm.iter().map(|&j| p.1[j].clone()).collect();
+        }
+    }
+    let ea = f.ea.iter().filter_map(|(b, a)| new.get(b).map(|nb| (*nb, *a))).collect();
+    Func { blocks, ea }
+}

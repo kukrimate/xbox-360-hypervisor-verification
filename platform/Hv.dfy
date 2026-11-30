@@ -1,0 +1,407 @@
+// The hv.bin platform model and the properties (trusted). Mirrors Hv/Program.lean (realAddr) and
+// Hv/Spec.lean (freeStore, storeT, the rely, J, JR, the lock ownership) of the Lean project.
+include "../lib/Mem.dfy"
+
+// Real-mode address translation (A2): EA bit 63 bypasses HRMOR, else HRMOR = 0x100_0000_0000.
+function RealAddr(ea: bv64): bv64 {
+  if ea >> 63 == 1 then ea & 0x3ff_ffff_ffff else (ea & 0x3ff_ffff_ffff) | 0x100_0000_0000
+}
+
+// ---- ranges (Spec.lean) ----
+predicate InR(a: bv64, lo: bv64, hi: bv64) { lo <= a && a < hi }
+
+// constRanges = stableRanges
+predicate Stable(a: bv64) {
+  InR(a, 0x100_0000_08c0, 0x100_0000_08e0) || InR(a, 0x102_0001_5fd0, 0x102_0001_61b0) ||
+  InR(a, 0x100_0000_0080, 0x100_0000_0084) || InR(a, 0x100_0000_ae80, 0x100_0000_b0b0)
+}
+predicate Boot(a: bv64) { InR(a, 0x102_0001_62d0, 0x102_0001_62d8) }
+
+predicate ValidH1(h1: bv64) { h1 & !0xe000 == 0x6a_01f6_0000 }
+
+predicate InStack(h1: bv64, a: bv64) { (a - (h1 | 0x100_0000_0000) - 0x200) < 0x1d00 }
+// stackRanges h1 as an inRanges test (lo <= a < hi)
+predicate StackR(h1: bv64, a: bv64) {
+  InR(a, (h1 | 0x100_0000_0000) + 0x200, (h1 | 0x100_0000_0000) + 0x1f00)
+}
+
+predicate LockWord(a: bv64) {
+  var off := a & 0xfffc;
+  a & !0xffff == 0x102_0001_0000 &&
+  (off == 0x62c0 || off == 0x62c4 || off == 0x62f8 || off == 0x65e0 || off == 0x6610 ||
+   off == 0x665c || off == 0x6668 || off == 0x6920 || off == 0x6978 || off == 0x6a90 ||
+   off == 0x6a98 || off == 0x6aa8 || off == 0x6ae0 || off == 0x6e50 || off == 0x6e54)
+}
+
+function LockBit(a: bv64): bv16 {
+  var off := a & 0xfffc;
+  if off == 0x62c0 then 0x1 else if off == 0x62c4 then 0x2 else if off == 0x62f8 then 0x4
+  else if off == 0x65e0 then 0x8 else if off == 0x6610 then 0x10 else if off == 0x665c then 0x20
+  else if off == 0x6668 then 0x40 else if off == 0x6920 then 0x80 else if off == 0x6978 then 0x100
+  else if off == 0x6a90 then 0x200 else if off == 0x6a98 then 0x400 else if off == 0x6aa8 then 0x800
+  else if off == 0x6ae0 then 0x1000 else if off == 0x6e50 then 0x2000 else if off == 0x6e54 then 0x4000
+  else 0
+}
+
+// Lock ownership is ghost state (`own`, a field of the generated method, where Lean keeps it in
+// memory at ownBase h1, above every real address). ownNext: the acquire's stwcx. (0x1bc) takes the
+// lock at r3 if it stores (RESERVE != 0), the release's store (0x1e8) gives it up.
+function OwnNext(pc: bv64, reserve: bv64, r3: bv64, o: bv16): bv16 {
+  if pc == 0x1bc then (if reserve & 0xff == 0 then o else o | LockBit(RealAddr(r3)))
+  else if pc == 0x1e8 then o & !LockBit(RealAddr(r3))
+  else o
+}
+
+predicate OwnedCell(o: bv16, a: bv64) {
+  (o & 0x2000 != 0 && 0x102_0001_6ba0 <= a && a < 0x102_0001_6e50) ||
+  (o & 0x2 != 0 && 0x164_01f1_8678 <= a && a < 0x164_01f1_8680)
+}
+// inRanges (ownedRanges o) a
+predicate OwnedR(o: bv16, a: bv64) {
+  OwnedCell(o, a) ||
+  (o & 0x1 != 0 && InR(a, 0x102_0001_62c0, 0x102_0001_62c4)) ||
+  (o & 0x2 != 0 && InR(a, 0x102_0001_62c4, 0x102_0001_62c8)) ||
+  (o & 0x4 != 0 && InR(a, 0x102_0001_62f8, 0x102_0001_62fc)) ||
+  (o & 0x8 != 0 && InR(a, 0x102_0001_65e0, 0x102_0001_65e4)) ||
+  (o & 0x10 != 0 && InR(a, 0x102_0001_6610, 0x102_0001_6614)) ||
+  (o & 0x20 != 0 && InR(a, 0x102_0001_665c, 0x102_0001_6660)) ||
+  (o & 0x40 != 0 && InR(a, 0x102_0001_6668, 0x102_0001_666c)) ||
+  (o & 0x80 != 0 && InR(a, 0x102_0001_6920, 0x102_0001_6924)) ||
+  (o & 0x100 != 0 && InR(a, 0x102_0001_6978, 0x102_0001_697c)) ||
+  (o & 0x200 != 0 && InR(a, 0x102_0001_6a90, 0x102_0001_6a94)) ||
+  (o & 0x400 != 0 && InR(a, 0x102_0001_6a98, 0x102_0001_6a9c)) ||
+  (o & 0x800 != 0 && InR(a, 0x102_0001_6aa8, 0x102_0001_6aac)) ||
+  (o & 0x1000 != 0 && InR(a, 0x102_0001_6ae0, 0x102_0001_6ae4)) ||
+  (o & 0x2000 != 0 && InR(a, 0x102_0001_6e50, 0x102_0001_6e54)) ||
+  (o & 0x4000 != 0 && InR(a, 0x102_0001_6e54, 0x102_0001_6e58))
+}
+
+predicate SocAllow(a: bv64) {
+  a >> 16 == 0x200_0005 ||
+  (var r := a & !7;
+   r == 0x200_0006_1010 || r == 0x200_0006_1198 || r == 0x200_0002_2028 ||
+   r == 0x200_0004_4000 || r == 0x200_0004_4100 || r == 0x200_0004_4200 ||
+   r == 0x200_0004_6000 || r == 0x200_0004_6100 || r == 0x200_0001_fff0 ||
+   r == 0x200_0001_fff8 || r == 0x200_0006_11a0)
+}
+
+predicate FreeStore(a: bv64) {
+  a >> 16 == 0x162_001b || a & !0xc047 == 0x16a_01f6_0000 || a >> 40 == 0 ||
+  a >> 40 == 3 || SocAllow(a)
+}
+
+predicate FreeStoreT(h1: bv64, a: bv64) { FreeStore(a) || InStack(h1, a) }
+
+// where a step at `pc` of thread h1 (owning `o`) may store
+predicate StoreT(h1: bv64, pc: bv64, o: bv16, a: bv64) {
+  FreeStoreT(h1, a) || (LockWord(a) && (pc == 0x1bc || pc == 0x1e8)) || OwnedCell(o, a)
+}
+
+// ---- J and JR (kept opaque: no routine here touches them; Spec.lean keeps them folded too) ----
+predicate PteAddr(a: bv64) { a & !0x7ffc == 0x168_01f5_0000 }
+predicate InK(w: bv64, page: bv64) { w == 0x62 && page == 0x1b }
+predicate Jpte(e: bv32) {
+  var x := e as bv64;
+  var sel := x >> 30; var w := (x >> 22) & 0xff; var page := (x >> 6) & 0xffff;
+  x & 8 == 0 || sel == 0 || sel == 3 || (sel == 1 && InK(w, page))
+}
+opaque ghost predicate J(m: Mem) { forall a :: PteAddr(a) ==> Jpte(Load(m, a, 4) as bv32) }
+predicate RootAddr(a: bv64) { a == 0x102_0001_0330 || a == 0x102_0001_0340 }
+predicate JRroot(r: bv64) { r == 0 || r & !0x1fff_f000 == 0x8000_0000_0000_0000 }
+opaque ghost predicate JR(m: Mem) { forall a :: RootAddr(a) ==> JRroot(Load(m, a, 8)) }
+
+// ---- the rely (relyT h1): what other threads and devices may do between two steps ----
+ghost predicate Keep(h1: bv64, own: bv16, a: bv64) {
+  Stable(a) || Boot(a) || StackR(h1, a) || OwnedR(own, a)
+}
+// opaque: the generated code never sees the quantifier, only the frame lemmas below use it
+opaque ghost predicate Rely(h1: bv64, own: bv16, m: Mem, m': Mem) {
+  forall a {:trigger Rd8(m', a)} :: Keep(h1, own, a) ==> Rd8(m', a) == Rd8(m, a)
+}
+// One environment step, after a step of this thread; `own` is already ownNext of the step.
+method {:axiom} Env(h1: bv64, own: bv16, m: Mem) returns (m': Mem)
+  ensures Rely(h1, own, m, m') && J(m') && JR(m') && StackKeepX(h1, 0, 0, m, m')
+
+// the thread's stack outside [lo, lo + len) unchanged: a consequence of Rely (len = 0) and of a
+// callee's Kept, stated transparently so that loads of stack slots see through steps and calls
+// (revealed only by routines that read back what they saved)
+ghost predicate StackKeepX(h1: bv64, lo: bv64, len: bv64, m: Mem, m': Mem) {
+  forall a {:trigger Rd8(m', a)} :: StackR(h1, a) && len <= a - lo ==> Rd8(m', a) == Rd8(m, a)
+}
+
+// ---- routine contracts: what a routine keeps of memory (MemPost of gen_routine.py) ----
+// Agrees stableRanges m0 m, and AgreesExcept (stackRanges h1) lo len m0 m: the stack as in m0
+// outside [lo, lo + len). Opaque; maintained step by step by the lemmas below.
+opaque ghost predicate Kept(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem) {
+  (forall a {:trigger Rd8(m, a)} :: Stable(a) || Boot(a) ==> Rd8(m, a) == Rd8(m0, a)) &&
+  (forall a {:trigger Rd8(m, a)} :: StackR(h1, a) && len <= a - lo ==> Rd8(m, a) == Rd8(m0, a))
+}
+ghost predicate MemPost(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem) {
+  Kept(h1, lo, len, m0, m) && J(m) && JR(m)
+}
+// a byte the routine may change without breaking Kept
+predicate InHole(h1: bv64, lo: bv64, len: bv64, a: bv64) {
+  !Stable(a) && !Boot(a) && (StackR(h1, a) ==> a - lo < len)
+}
+
+lemma KeptStackX(h1: bv64, lo: bv64, len: bv64, m: Mem, m': Mem)
+  requires Kept(h1, lo, len, m, m') ensures StackKeepX(h1, lo, len, m, m')
+{ reveal Kept(); }
+
+lemma KeptRefl(h1: bv64, lo: bv64, len: bv64, m: Mem) ensures Kept(h1, lo, len, m, m)
+{ reveal Kept(); }
+
+lemma KeptEnv(h1: bv64, own: bv16, lo: bv64, len: bv64, m0: Mem, m: Mem, m': Mem)
+  requires Kept(h1, lo, len, m0, m) && Rely(h1, own, m, m')
+  ensures Kept(h1, lo, len, m0, m')
+{ reveal Kept(); reveal Rely(); }
+
+// The obligation at a store of sz bytes at real address a by the step at pc: every byte is one
+// the step may store to (StoreT: the guarantee) and one the routine's frame allows (InHole).
+// Opaque: established by `reveal` (small goals) or by RangeStore, used by KeptStore.
+opaque ghost predicate StoreOK(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, a: bv64, sz: bv64) {
+  forall b: bv64 :: b - a < sz ==> StoreT(h1, pc, own, b) && InHole(h1, lo, len, b)
+}
+
+// The size comes twice, as a nat (for Store) and as a bv64 (for StoreOK), tied by literal cases:
+// a contract with `sz as bv64` becomes Z3's int2bv, which matched the caller's 8bv64 fact 6x slower
+// and timed out in the far function (in the spike, doc/dafny-spike-report.md).
+lemma KeptStore(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, m0: Mem, m: Mem, a: bv64, sz: nat, szb: bv64, v: bv64)
+  requires (sz == 1 && szb == 1) || (sz == 2 && szb == 2) || (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
+  requires Kept(h1, lo, len, m0, m)
+  requires StoreOK(h1, pc, own, lo, len, a, szb)
+  ensures Kept(h1, lo, len, m0, Store(m, a, sz, v))
+{
+  reveal Kept(); reveal StoreOK(); reveal Store();
+  var m' := Store(m, a, sz, v);
+  forall b | Stable(b) || Boot(b) || (StackR(h1, b) && len <= b - lo) ensures Rd8(m', b) == Rd8(m0, b) {
+    assert !InHole(h1, lo, len, b);
+    assert b - a >= szb;
+  }
+}
+
+lemma KeptZero(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, m0: Mem, m: Mem, a: bv64, n: bv64)
+  requires Kept(h1, lo, len, m0, m)
+  requires StoreOK(h1, pc, own, lo, len, a, n)
+  ensures Kept(h1, lo, len, m0, Zero(m, a, n))
+{
+  reveal Kept(); reveal StoreOK();
+  var m' := Zero(m, a, n);
+  forall b | Stable(b) || Boot(b) || (StackR(h1, b) && len <= b - lo) ensures Rd8(m', b) == Rd8(m0, b) {
+    assert !InHole(h1, lo, len, b);
+  }
+}
+
+// rangeFree h1 d n (Spec.lean)
+// opaque: only the RangeStore lemmas below look inside
+opaque predicate RangeFree(h1: bv64, d: bv64, n: bv64) {
+  var lo := RealAddr(d);
+  var base := (h1 | 0x100_0000_0000) + 0x200;
+  n == 0 ||
+  (d >> 63 == (d + n - 1) >> 63 && (d & 0x3ff_ffff_ffff) + n <= 0x400_0000_0000 &&
+   ((lo + n <= 0x100_0000_0000) ||
+    (lo >> 40 == 3 && (lo & 0xff_ffff_ffff) + n <= 0x100_0000_0000) ||
+    (lo >> 16 == 0x162_001b && (lo & 0xffff) + n <= 0x1_0000) ||
+    (lo - base < 0x1d00 && lo - base + n <= 0x1d00)))
+}
+
+// the four bytes of an aligned lock word are lock-word bytes
+lemma LockWordBytes(a: bv64)
+  requires LockWord(a) && a & 3 == 0
+  ensures forall b: bv64 :: b - a < 4 ==> LockWord(b)
+{}
+// real-address translation keeps the low 12 bits
+lemma RealAddrLow(ea: bv64) ensures RealAddr(ea) & 0xfff == ea & 0xfff {}
+
+// a call by contract: the callee keeps memory outside its hole [lo2, lo2 + len2), which lies in ours
+lemma KeptCall(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, m0: Mem, m1: Mem, m2: Mem)
+  requires Kept(h1, lo, len, m0, m1) && Kept(h1, lo2, len2, m1, m2)
+  requires forall a: bv64 :: StackR(h1, a) && a - lo2 < len2 ==> a - lo < len
+  ensures Kept(h1, lo, len, m0, m2)
+{ reveal Kept(); }
+
+// the boot facts (Spec.lean bootMem): the pointer at RA 0x102_0001_62d0 is 0x64_01f1_8000
+ghost predicate BootFacts(m: Mem) { Load(m, 0x102_0001_62d0, 8) == 0x64_01f1_8000 }
+lemma BootKept(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem)
+  requires Kept(h1, lo, len, m0, m) && BootFacts(m0)
+  ensures BootFacts(m)
+{ reveal Kept(); }
+
+// ---- stores inside a routine's argument range [d, d + n) (rangeFree, Spec.lean) ----
+// the four regions of RangeFree, by the real address lo of d
+predicate RegRaw(lo: bv64, n: bv64) { lo + n <= 0x100_0000_0000 }
+predicate RegCrypt(lo: bv64, n: bv64) { lo >> 40 == 3 && (lo & 0xff_ffff_ffff) + n <= 0x100_0000_0000 }
+predicate RegS(lo: bv64, n: bv64) { lo >> 16 == 0x162_001b && (lo & 0xffff) + n <= 0x1_0000 }
+predicate RegStack(h1: bv64, lo: bv64, n: bv64) {
+  var base := (h1 | 0x100_0000_0000) + 0x200; lo - base < 0x1d00 && lo - base + n <= 0x1d00
+}
+lemma RangeContig(h1: bv64, d: bv64, n: bv64, ea: bv64)
+  requires ValidH1(h1) && RangeFree(h1, d, n) && n < 0x1_0000_0000 && ea - d < n
+  ensures RealAddr(ea) == RealAddr(d) + (ea - d)
+{
+  reveal RangeFree();
+  var lo := RealAddr(d);
+  if d >> 63 == 1 { assert ea >> 63 == 1; }
+  else {
+    assert ea >> 63 == 0;
+    assert !RegRaw(lo, n);
+    if RegCrypt(lo, n) {} else if RegS(lo, n) {} else { assert RegStack(h1, lo, n); }
+  }
+}
+lemma RangeByte(h1: bv64, d: bv64, n: bv64, j: bv64, pc: bv64, own: bv16)
+  requires ValidH1(h1) && RangeFree(h1, d, n) && n < 0x1_0000_0000 && j < n
+  ensures InHole(h1, RealAddr(d), n, RealAddr(d) + j) && StoreT(h1, pc, own, RealAddr(d) + j)
+{
+  reveal RangeFree();
+  var lo := RealAddr(d); var b := lo + j;
+  if RegRaw(lo, n) { assert b >> 40 == 0; }
+  else if RegCrypt(lo, n) { assert b >> 40 == 3; }
+  else if RegS(lo, n) { assert b >> 16 == 0x162_001b; }
+  else { assert RegStack(h1, lo, n); assert InStack(h1, b); }
+}
+lemma AddLt(a: bv64, c: bv64, n: bv64, sz: bv64)
+  requires a < n && c < sz && sz <= n - a ensures a + c < n {}
+lemma {:isolate_assertions} RangeStore(h1: bv64, d: bv64, n: bv64, ea: bv64, sz: bv64, pc: bv64, own: bv16)
+  requires ValidH1(h1) && RangeFree(h1, d, n) && n < 0x1_0000_0000 && ea - d < n && sz <= n - (ea - d)
+  ensures StoreOK(h1, pc, own, RealAddr(d), n, RealAddr(ea), sz)
+{
+  reveal StoreOK();
+  RangeContig(h1, d, n, ea);
+  var lo := RealAddr(d); var x := RealAddr(ea);
+  assert x == lo + (ea - d);
+  forall b: bv64 | b - x < sz
+    ensures InHole(h1, lo, n, b) && StoreT(h1, pc, own, b)
+  {
+    var j := (ea - d) + (b - x);
+    AddLt(ea - d, b - x, n, sz);
+    assert lo + j == b;
+    RangeByte(h1, d, n, j, pc, own);
+  }
+}
+
+// the acquire's stwcx. (0x1bc) and the release's stw (0x1e8) to an aligned lock word: allowed,
+// and outside every stack and constant range (no hole needed)
+lemma LockStore(h1: bv64, pc: bv64, own: bv16, ea: bv64)
+  requires ValidH1(h1) && LockWord(RealAddr(ea)) && ea & 3 == 0 && (pc == 0x1bc || pc == 0x1e8)
+  ensures StoreOK(h1, pc, own, 0, 0, RealAddr(ea), 4)
+{
+  reveal StoreOK();
+  RealAddrLow(ea);
+  LockWordBytes(RealAddr(ea));
+}
+
+// a store inside a routine's stack frame [top - F, top) below its entry r1 = top
+lemma FrameStore(h1: bv64, pc: bv64, own: bv16, top: bv64, F: bv64, ea: bv64, sz: bv64)
+  requires ValidH1(h1) && F <= 0x1000 && 0x200 + F <= top - h1 && top - h1 <= 0x1f00
+  requires ea - (top - F) < F && sz <= F - (ea - (top - F))
+  ensures StoreOK(h1, pc, own, RealAddr(top - F), F, RealAddr(ea), sz)
+{
+  reveal StoreOK();
+  var base := h1 | 0x100_0000_0000;
+  var j := ea - (top - F);
+  assert RealAddr(top - F) == base + ((top - F) - h1);
+  assert RealAddr(ea) == base + ((top - F) - h1) + j;
+  forall b: bv64 | b - RealAddr(ea) < sz
+    ensures StoreT(h1, pc, own, b) && InHole(h1, RealAddr(top - F), F, b)
+  {
+    var k := j + (b - RealAddr(ea));
+    AddLt(j, b - RealAddr(ea), F, sz);
+    assert b == RealAddr(top - F) + k;
+    assert InStack(h1, b);
+  }
+}
+
+// a store of the doubleword the lock 0x62c4 protects (Spec.lean ownedCell, bit 0x2), with the lock
+// held: allowed, and outside every stack and constant range
+lemma ProtFlagStore(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, a: bv64)
+  requires ValidH1(h1) && own & 2 != 0 && a == 0x164_01f1_8678
+  ensures StoreOK(h1, pc, own, lo, len, a, 8)
+{ reveal StoreOK(); }
+
+// the save slots of a handler's prologue (std r12,-8(r1); std r30,-0x18(r1); std r31,-0x10(r1))
+ghost predicate Saved(h1: bv64, m: Mem, r1: bv64, lr: bv64, r30: bv64, r31: bv64) {
+  Load(m, RealAddr(r1 - 8), 8) == lr && Load(m, RealAddr(r1 - 0x18), 8) == r30 &&
+  Load(m, RealAddr(r1 - 0x10), 8) == r31
+}
+// one saved doubleword: the 8 bytes at EA a hold v
+ghost predicate Slot(m: Mem, a: bv64, v: bv64) { Load(m, RealAddr(a), 8) == v }
+
+// ---- interrupt vectors (doc/pcvr-design.md, Interrupt vectors): the refill handler 0x300 ----
+// I1 (SPEC §4.1) for a TLB entry with real-page register rpn and virtual-page register vpn (Spec.lean I1tlb)
+predicate I1tlb(rpn: bv64, vpn: bv64) {
+  var sel := (rpn >> 40) & 3;
+  var w := (rpn >> 32) & 0xff;
+  var page := (rpn >> 16) & 0xffff;
+  var large := (vpn >> 2) & 1 == 1;
+  var lp := (rpn >> 12) & 1;
+  var at64K := !large || lp == 0;
+  rpn >> 42 == 0 &&
+    (sel == 0 || sel == 3 || (sel == 1 && InK(w, page) && at64K) || (rpn >> 16 == 0x200_0005 && at64K))
+}
+// G1 at an rfid (Spec.lean ExitOK): SRR0/SRR1 still those of the interrupt, or SRR1[HV] = 0
+predicate ExitOK(srr0_0: bv64, srr1_0: bv64, srr0: bv64, srr1: bv64) {
+  (srr0 == srr0_0 && srr1 & !0x0200_2000 == srr1_0 & !0x0200_2000) || (srr1 >> 60) & 1 == 0
+}
+// hv.rely (Spec.lean rely): the others keep the stable and boot ranges, and J, JR
+opaque ghost predicate RelyV(m: Mem, m': Mem) {
+  forall a {:trigger Rd8(m', a)} :: Stable(a) || Boot(a) ==> Rd8(m', a) == Rd8(m, a)
+}
+method {:axiom} EnvV(m: Mem) returns (m': Mem)
+  ensures RelyV(m, m') && J(m') && JR(m')
+
+// what a vector keeps of memory: the stable and boot ranges (Kept without the stack)
+opaque ghost predicate KeptV(m0: Mem, m: Mem) {
+  forall a {:trigger Rd8(m, a)} :: Stable(a) || Boot(a) ==> Rd8(m, a) == Rd8(m0, a)
+}
+ghost predicate MemPostV(m0: Mem, m: Mem) { KeptV(m0, m) && J(m) && JR(m) }
+lemma KeptVRefl(m: Mem) ensures KeptV(m, m) { reveal KeptV(); }
+lemma KeptVEnv(m0: Mem, m: Mem, m': Mem)
+  requires KeptV(m0, m) && RelyV(m, m') ensures KeptV(m0, m')
+{ reveal KeptV(); reveal RelyV(); }
+lemma KeptVStore(h1: bv64, pc: bv64, own: bv16, m0: Mem, m: Mem, a: bv64, sz: nat, szb: bv64, v: bv64)
+  requires (sz == 1 && szb == 1) || (sz == 2 && szb == 2) || (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
+  requires KeptV(m0, m) && StoreOK(h1, pc, own, 0, 0, a, szb)
+  ensures KeptV(m0, Store(m, a, sz, v))
+{
+  reveal KeptV(); reveal StoreOK(); reveal Store();
+  var m' := Store(m, a, sz, v);
+  forall b | Stable(b) || Boot(b) ensures Rd8(m', b) == Rd8(m0, b) {
+    assert !InHole(h1, 0, 0, b);
+    assert b - a >= szb;
+  }
+}
+lemma KeptVZero(h1: bv64, pc: bv64, own: bv16, m0: Mem, m: Mem, a: bv64, n: bv64)
+  requires KeptV(m0, m) && StoreOK(h1, pc, own, 0, 0, a, n)
+  ensures KeptV(m0, Zero(m, a, n))
+{
+  reveal KeptV(); reveal StoreOK();
+  forall b | Stable(b) || Boot(b) ensures Rd8(Zero(m, a, n), b) == Rd8(m0, b) {
+    assert !InHole(h1, 0, 0, b);
+  }
+}
+
+// the image on the bytes read: the kernel-mode dispatch table at RA 0x100_0000_08c0 (sixteen u16
+// handler addresses, hv.bin 0x8c0; Spec.lean imageMem on constRanges)
+ghost predicate Image(m: Mem) {
+  Load(m, 0x100_0000_08c0, 2) == 0x1070 && Load(m, 0x100_0000_08c2, 2) == 0x1070 &&
+  Load(m, 0x100_0000_08c4, 2) == 0x1070 && Load(m, 0x100_0000_08c6, 2) == 0x1070 &&
+  Load(m, 0x100_0000_08c8, 2) == 0x1248 && Load(m, 0x100_0000_08ca, 2) == 0x1248 &&
+  Load(m, 0x100_0000_08cc, 2) == 0x1248 && Load(m, 0x100_0000_08ce, 2) == 0x1248 &&
+  Load(m, 0x100_0000_08d0, 2) == 0x12bc && Load(m, 0x100_0000_08d2, 2) == 0x10c4 &&
+  Load(m, 0x100_0000_08d4, 2) == 0x12f0 && Load(m, 0x100_0000_08d6, 2) == 0x12f0 &&
+  Load(m, 0x100_0000_08d8, 2) == 0x1338 && Load(m, 0x100_0000_08da, 2) == 0x1338 &&
+  Load(m, 0x100_0000_08dc, 2) == 0x1124 && Load(m, 0x100_0000_08de, 2) == 0x1124
+}
+lemma KeptImage(m0: Mem, m: Mem)
+  requires KeptV(m0, m) && Image(m0) ensures Image(m)
+{ reveal KeptV(); }
+// a table entry, for a symbolic index i < 16
+lemma ImageEntry(m: Mem, i: bv64)
+  requires Image(m) && i < 16
+  ensures var t := Load(m, 0x100_0000_08c0 + 2 * i, 2);
+    t == 0x1070 || t == 0x1248 || t == 0x12bc || t == 0x10c4 || t == 0x12f0 || t == 0x1338 || t == 0x1124
+{
+  if i == 0 {} else if i == 1 {} else if i == 2 {} else if i == 3 {} else if i == 4 {} else if i == 5 {}
+  else if i == 6 {} else if i == 7 {} else if i == 8 {} else if i == 9 {} else if i == 10 {}
+  else if i == 11 {} else if i == 12 {} else if i == 13 {} else if i == 14 {} else {}
+}

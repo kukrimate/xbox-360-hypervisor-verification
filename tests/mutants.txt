@@ -1,0 +1,124 @@
+# Mutation tests: each mutant edits one spec line and must fail at the intended check.
+# Blocks separated by a line "--":
+#   name: NAME
+#   spec: FILE (in specs/)
+#   old:  TEXT (must occur exactly once; \n for a newline; `old*:` replaces every occurrence)
+#   new:  TEXT (old/new pairs may repeat)
+#   expect: PC~SUBSTRING, ...   every one must match a failure: the instruction before the failing
+#           line (PC, `entry`, or `*` for any) and a substring of the error message or the failing
+#           line. Or: `translator~SUBSTRING`, a translation error.
+
+name: store guard (StoreOK): the TLB handler's save area (HSPRG0) one page off, outside S
+spec: refill.pcvs
+old: == 0x62_001b_0000
+new: == 0x62_001c_0000
+expect: 0x308~StoreOK
+--
+name: lifted frame (N_Out): ids no longer outside our frame
+spec: far.pcvs
+old:  && RealAddr(r4) - RealAddr(r1 - 0x80) >= 0x80 && RealAddr(r1 - 0x80) - RealAddr(r4) >= 0x20
+new:
+expect: *~Far_Out
+--
+name: lifted frame (FrameOK): the frame no longer surely on our stack
+spec: far.pcvs
+old: 0x280 <= r1 - h1
+new: 0x100 <= r1 - h1
+expect: entry~FrameOK
+--
+name: lifted frame: a frame too small for the save slots (the saves below it become plain stores: StoreOK)
+spec: far.pcvs
+old: frame    0x80
+new: frame    0x28
+old*: sl_m30 == r27_0 && 
+new:
+expect: 0xa804~StoreOK
+--
+name: table jump: a handler missing from the jump list
+spec: refill.pcvs
+old: 0x1338 0x1124
+new: 0x1338
+expect: *~the computed jump goes to a table target
+--
+name: check: a false claim at the TLB write, that every entry is raw (handlers also install hashed and crypted ones)
+# (r3 + 0x1000 for the VPN is an equivalent mutant: I1tlb reads only the VPN's large-page bit)
+spec: refill.pcvs
+old: check 0x11c0 I1tlb(PPE_TLB_RPN, r3)
+new: check 0x11c0 I1tlb(PPE_TLB_RPN, r3) && (PPE_TLB_RPN >> 40) & 3 == 0
+expect: 0x11c0~check
+--
+name: loop invariant on entry
+spec: memset.pcvs
+old: CTR == r5 + 1
+new: CTR == r5 + 2
+expect: *~entry
+--
+name: loop invariant maintained
+spec: memset.pcvs
+old: && r5 <= r5_0\n
+new: && r5 == r5_0\n
+expect: *~maintained
+--
+name: postcondition of a routine
+spec: lock.pcvs
+old:   reveal   OwnNext
+new:   ensures  r4 == 1\n  reveal   OwnNext
+expect: *~postcondition
+--
+name: postcondition at an interrupt vector's exit: a false claim that every exit leaves HV mode
+# (the TLB-write exit 0x11f0 returns to the interrupted context; ExitOK(SRR0_0 + 4, ...) instead is
+# not killed: every exit satisfies ExitOK's other disjunct except 0x11f0, which may return to HV
+# code, so that mutant needs a model of the 0x11f0 path, see the vacuity mutant below)
+spec: refill.pcvs
+old: ensures ExitOK(SRR0_0, SRR1_0, SRR0, SRR1)
+new: ensures ExitOK(SRR0_0, SRR1_0, SRR0, SRR1)\n  ensures (SRR1 >> 60) & 1 == 0
+expect: 0x11f0~postcondition
+--
+name: spec fact at a cut point that is not a loop head (0x11b8): r3's low bit clear (0x1184 sets it)
+# (r13 & !0xc000 in place of !0xc040 is an equivalent mutant: r13's 0x40 bit is clear there)
+spec: refill.pcvs
+old: loop 0x11b8\n  invariant I1tlb(r1, r3) && r13 & !0xc040 == 0x6a_01f6_0000
+new: loop 0x11b8\n  invariant I1tlb(r1, r3) && r13 & !0xc040 == 0x6a_01f6_0000 && r3 & 1 == 0
+expect: *~spec fact
+--
+name: vacuity: Lock's return is reachable
+spec: lock.pcvs
+old: routine Lock @ 0x1b0
+new: routine Lock @ 0x1b0\n  check 0x1c8 false
+expect: 0x1c8~check
+--
+name: vacuity: Release's return is reachable
+spec: release.pcvs
+old: routine Release @ 0x1e0
+new: routine Release @ 0x1e0\n  check 0x1ec false
+expect: 0x1ec~check
+--
+name: vacuity: GetVersion's return is reachable
+spec: getversion.pcvs
+old: routine GetVersion @ 0x1cc8
+new: routine GetVersion @ 0x1cc8\n  check 0x1cd8 false
+expect: 0x1cd8~check
+--
+name: vacuity: Memset's last return is reachable
+spec: memset.pcvs
+old: routine Memset @ 0xad20
+new: routine Memset @ 0xad20\n  check 0xadbc false
+expect: 0xadbc~check
+--
+name: vacuity: Far's return (the restore helper) is reachable
+spec: far.pcvs
+old: routine Far @ 0x30050
+new: routine Far @ 0x30050\n  check 0xa870 false
+expect: 0xa870~check
+--
+name: vacuity: H5d's return is reachable
+spec: h5d.pcvs
+old: routine H5d @ 0x6dd8
+new: routine H5d @ 0x6dd8\n  check 0x6e60 false
+expect: 0x6e60~check
+--
+name: vacuity: the TLB handler's four exits are reachable
+spec: refill.pcvs
+old: routine Refill @ 0x300
+new: routine Refill @ 0x300\n  check 0xbf4 false\n  check 0x106c false\n  check 0x11f0 false\n  check 0x16b8 false
+expect: 0xbf4~check, 0x106c~check, 0x11f0~check, 0x16b8~check

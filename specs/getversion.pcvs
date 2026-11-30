@@ -1,0 +1,5 @@
+# Syscall handler 0x1cc8 (HvxGetVersion, 0x00): r3 := (word at 0x10) << 32 | word at 0x2; returns.
+routine GetVersion @ 0x1cc8
+  range 0x1cc8 0x1cd8
+  modifies r3 r10 r11
+  requires r1 == h1 + 0x1ef8 && r2 == 0x2_0000_0000 && LR == 0xb5c && own == 0

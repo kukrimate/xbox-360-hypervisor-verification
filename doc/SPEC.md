@@ -1,0 +1,415 @@
+# hv.bin security specification
+
+What is to be proven about hv.bin. The hardware it runs on is described in [HARDWARE.md](HARDWARE.md),
+its behaviour in [SOFTWARE.md](SOFTWARE.md), the verifier in [pcvr-design.md](pcvr-design.md).
+
+Status of a statement: **VERIFIED** (Dafny verifies the program that pcvr generates from the code and
+its spec, under A12, A15 and A16), **ASSUMED** (listed in §2), **OPEN** (not yet verified). Decisions
+taken by the project owner are marked *(user)*. An earlier development in Lean (branch `lean`)
+proved more of §5.4. Its results are listed there as the work to redo in Dafny; they are not results
+of this project.
+
+## 1. Scope and goals
+Adversary: everything that is not hypervisor mode: kernel and user code on all 6 hardware threads and
+devices (DMA). It controls all registers on HV entry, all memory reachable through untrusted pathways,
+and the choice and interleaving of HV entries on all threads. Denial of service (including a lockup on
+an integrity-check failure and the HV panic at `0x218`) is out of scope for the proof; kernel-triggerable
+panics, lockups and hangs are recorded in an inventory *(user)*. Kernel code signing is out of scope.
+
+Goals, for every reachable state and every thread:
+- **G1 (no HV-mode control):** every HV control transfer (indirect branch, return, `rfid`/`hrfid` with
+  MSR[HV]=1) goes to an HV-chosen target, and every exit to the kernel has MSR[HV]=0.
+- **G2 (confidentiality):** no attacker-installable translation and no HV copy to untrusted memory
+  exposes the plaintext of a location in P outside S (§3.3).
+- **G3 (integrity):** no attacker-installable hashed translation targets a location in P, and every HV
+  store into P has an address and value permitted by the invariants (§4) and contracts (§5.3).
+- **G4 (SoC):** HV writes to SoC registers satisfy the policy of §3.4.
+
+## 2. Assumptions (trusted base)
+- **A1 instruction semantics:** Ghidra's raw P-code for PowerPC:BE:64:CELLBE is correct, and
+  `lib/Pcode.dfy`, with the translator's rendering of each P-code operation (`pcvr/src/ops.rs`, A15),
+  states its meaning. The Lean semantics of branch `lean` was checked against Ghidra's P-code
+  emulator (`test/diff.py` there); this one is not yet (OPEN, deferred *(user)*).
+  - **Privileged effects.** Effects that P-code does not express are modelled by hand from the Cell
+    BE manuals, in the translator (`pcvr/src/lift.rs`, `CALLOTHER`):
+    - `sync`, `isync`, `eieio`, `tlbiel` (by A6), `slbia` and `slbmte` change no state: the SLB is
+      not part of the state, and no property verified so far depends on it.
+    - `dcbf`, `dcbst` and `icbi` change no state either: they are cache maintenance and do not
+      change the coherent view of memory (Handbook §6.1.6.1, §6.1.6.5).
+    - `dcbzl` stores 128 zero bytes at its line (HARDWARE.md §6).
+    - `stwcx.` (A10) yields the word to store. Ghidra's P-code stores only if RESERVE is nonzero,
+      and nothing writes RESERVE, so both outcomes are covered.
+    - `rfid` is the exit of an interrupt vector: the routine ends there, and the exit conditions
+      are checked there.
+    - Every other privileged operation becomes `assert false`, so a routine that reaches one fails
+      to verify. This includes `hrfid`, not yet modelled.
+  - **Relocation.** Ghidra lifted hv.bin at load address = file offset. Code in image page k runs at
+    EA (2k) << 32 | offset (A2), so the lifted target of a relative branch is relocated into the
+    PC's 4 GB window, `pc[63:32] · target`. `ba`/`bla` targets are absolute. The return address that
+    a branch and link writes to LR is relocated with the PC (`fixed_ops` in `pcvr/src/lift.rs`).
+- **A2 real-mode addressing:** as in HARDWARE.md §1, with HRMOR = 0x100_0000_0000 (hv.bin never writes
+  HRMOR). Stated as `RealAddr` (`platform/Hv.dfy`), through which every load and store reaches
+  memory, which is indexed by real address. Instructions are not fetched from memory: the
+  translator reads them from `data/pcode.json`, hv.bin as loaded (A8 and obligation 7).
+- **A3 memory pathways:** as in HARDWARE.md §2: RA = sel[41:40] · w[39:32] · PA[31:0]; sel 0 raw,
+  1 hashed, 2 SoC, 3 crypted. Hashed provides confidentiality and integrity; crypted provides neither;
+  raw is attacker-controlled. HV accesses with RA bits above 41 set are violations.
+- **A4 SoC:** under selector 2 only offsets below 0x7_0000 are SoC registers (HARDWARE.md §4);
+  everything else is untrusted device MMIO (reads are attacker values, writes are violations).
+- **A5 software TLB:** LPCR[TL]=1: every TLB entry is installed by an HV refill handler or invalidated
+  by `tlbiel`; the TLB registers are shared by the two threads of a core (HARDWARE.md §3).
+- **A6 TLB permanence:** every translation ever installed on any core is present forever.
+- **A7 signatures:** RSA and SHA-1 as used by the loader are ideal: the attacker cannot produce data
+  matching a signed digest chain other than the signed data.
+- **A8 boot:** the state at the first kernel instruction (`rfid` at `0x1b0c`) is the result of the boot
+  path from `0x100`. Boot is HV code, to be verified (obligation 1, OPEN), not assumed, except for
+  SoC and fuse values, which are unknown but trusted.
+- **A9 atomicity:** naturally aligned loads and stores of at most 8 bytes are single-copy atomic
+  (Power ISA). The interference model (§5.2) treats each instruction as one atomic step; in hv.bin every
+  instruction makes at most one memory access, except `lwbrx`/`lhbrx`, whose P-code loads the bytes of
+  one word separately (one access in hardware; atomic when aligned).
+- **A10 load-reserve / store-conditional:** lwarx sets a reservation on the word; stwcx. stores and
+  reports success (cr0.eq) only if no other store to the word happened since the lwarx, and otherwise
+  stores nothing and reports failure. Ghidra's P-code for stwcx. skips both the store and the CR0
+  update when RESERVE is 0, so a failure would report the earlier compare's result. The translator
+  (`fixed_ops` in `pcvr/src/lift.rs`) sets CR0 to 0b00 || 0 || XER[SO] first, as a failure does
+  (Power ISA Book II 4.4.2), and Ghidra's operations overwrite it on success.
+- **A11 crypto and copy routines** *(user: verified last; 2026-11-30: assume the crypto contracts,
+  e.g. RC4 and AES, until the crypto proofs come in)*: the crypto routines and memcpy satisfy their
+  contracts in §5.3. No routine verified in Dafny so far calls one. When one does, the routine
+  will be a spec whose contract is stated without a body, named here, so that every result says
+  which contracts it assumes.
+- **A12 proof checking** *(user)*: Dafny 4.11.0, its Boogie, and Z3 4.12.1 as that release bundles
+  it (`setup.sh` pins the release by its hash). `run.sh` runs Z3 with `smt.case_split=1` and
+  `smt.relevancy=1`. Also trusted:
+  - the axioms of the memory model `lib/Mem.dfy`: byte memory, with the read-over-write laws of a
+    byte write (`Wr8`) and of a zeroed block (`Zero`);
+  - the environment steps `Env` and `EnvV` of `platform/Hv.dfy`: each returns some memory that
+    satisfies the rely of §5.2 and keeps J and JR.
+- **A13 large pages** *(user)*: HID6[LB], set before hv.bin runs (hv.bin never writes HID6), makes
+  the large page sizes 64 KB for LP = 0 and 16 MB for LP = 1 (HARDWARE.md §3).
+- **A14 handlers run uninterrupted:** no interrupt is taken between an HV interrupt vector and its
+  `rfid`, so SRR0 and SRR1 change only by the handler's own writes. Backed by the Handbook
+  (HARDWARE.md §5): the interrupt clears MSR[EE], MSR[IR] and MSR[DR], so in hypervisor state every
+  system-caused interrupt is masked (decrementer, hypervisor decrementer, external, system error,
+  maintenance, thermal: each needs MSR[EE] = 1 or MSR[HV] = 0), and storage and segment interrupts
+  need translation; DABR is accessible only to the HV, and hv.bin only clears its enables
+  (`0x1614`); a machine check enters `0x200`, which panics (`b 0x218`, out of scope); a system reset
+  reaches a running thread only from a reset signal (power-on or restart, out of scope). The
+  interrupts that enter the HV vectors do so in hypervisor state (LPCR[LPES] = 0, as set before
+  hv.bin runs). Two parts the manuals do not settle are assumed *(user)*, in the form most
+  favourable to the proof, and are **to be verified by the project owner**: (a) no alignment
+  interrupt: LPCR[RMI] and HID6[RMSC] are such that the HV's real-mode accesses are not
+  caching-inhibited, so an aligned integer load or store raises none (an aligned access raises one
+  only in caching-inhibited storage, Handbook §4.2.8.2, §9.5.8; the values at runtime are not
+  known to the project); (b) no data address compare (ACCR) match occurs while the HV runs.
+- **A15 the translator** (`pcvr/`, [pcvr-design.md](pcvr-design.md)): if the Dafny method pcvr
+  generates for a routine verifies, the routine satisfies its spec.
+  - **What is trusted:**
+    - the translation of each P-code operation and of the control flow;
+    - SSA construction, the optimizer, out-of-SSA translation and structuring;
+    - the emission of every obligation: store guards, frame and call checks, the spec's `check`s,
+      invariants and cut-point facts, and postconditions.
+  - **Evidence:**
+    - The differential test (`pcvr --difftest`, run by `tests/corpus.py`) runs each routine's flat,
+      SSA and optimized forms on 1000 random inputs per routine. It requires the traces to agree,
+      except that the optimizer may drop checks that hold (pcvr-design.md, "The differential
+      test").
+    - The mutation tests (`tests/mutants.py`, `tests/mutants.txt`) change one spec line per
+      obligation kind, and each change must fail at the intended check. They also show each
+      routine's returns reachable, so no contradictory precondition makes a result vacuous.
+    - The generated Dafny marks each instruction with a `// @pc: instruction` comment, so it can be
+      reviewed.
+- **A16 stack-slot lifting:** promoting a routine's own stack slots to variables is sound by the
+  argument in pcvr-design.md, "Why this is sound". Each step keeps the relation between the lifted
+  and the real state, given the obligations the translator emits (`FrameOK`, `N_Out`, `N_Miss`,
+  `SlotStore`), which Dafny checks.
+  - The argument is on paper. A Dafny proof of its per-step lemmas is deferred *(user)*.
+  - A callee given a pointer into the frame has a hole that overlaps the frame, which fails
+    `N_Miss`. That is a false alarm, not an unsoundness.
+
+## 3. Definitions
+### 3.1 Locations
+A location is a triple (sel, w, PA) (A3).
+
+### 3.2 Installable translations
+T is the grow-only set of translations any refill handler can install, from any reachable state (A6).
+
+### 3.3 HV-private set P and shared set S
+S is the set shared with the kernel on purpose *(user)*: the per-thread HV save page (hashed,
+w = 0x62, PA 0x1b0000–0x1bffff). Everything the HV reads from S is attacker data.
+K ⊇ S is the set of hashed locations exposed to kernel mode: a fixed set, probably about one page
+*(user)*, to be determined from the code; so far K = S.
+P is every hashed location outside K \ S (so S ⊂ P, and P contains the hashed locations of
+SOFTWARE.md §3, "Where the HV keeps its data"). Hashed locations not exposed to kernel mode are
+secure in that only the HV can write them *(user)*; other HV code can still break the invariants on
+them, so those invariants are proven for all HV code (§5.1), never assumed. Any kernel-reachable
+location of P outside S is a finding.
+Crypted locations are not secure *(user)*: crypted data is never secret or trusted (A3), and crypted
+locations are not in P.
+
+### 3.4 SoC write policy
+*(user)*: every HV write to the SoC whose address or value the kernel can influence must target an
+allowed register: one in a SoC page mapped to the kernel (SOFTWARE.md §2: the page at offset 0x5_0000),
+or one on the allow-list below. Any other such write fails G4. HV reads of a SoC register the kernel can
+write are attacker data.
+Allow-list *(user)*: precise, modelling intention: exact 8-byte registers, each with the code it is
+for (`SocAllow`, `platform/Hv.dfy`):
+
+| register (RA) | written by | value |
+|---|---|---|
+| 0x200_0006_1010 | HvxPostOutput (0x0d) | the kernel's (POST output) |
+| 0x200_0006_1198 | HvxSetSocRegister (0x09) | the kernel's |
+| 0x200_0002_2028, 0x200_0004_4000, 0x200_0004_4100, 0x200_0004_4200, 0x200_0004_6000, 0x200_0004_6100 | HvxSetSocRegister, when bit 0x4 of the header flag word 0x30 is set (`0x7a40` sets it) | the kernel's |
+| 0x200_0001_fff0, 0x200_0001_fff8 | HvxStartupProcessors (0x01) | constant |
+| 0x200_0006_11a0 | HvxEnableTimebase (0x44) | its old value with bit 0x100 set or cleared by the kernel |
+
+The values are documented, not checked: the guarantee is on store addresses, as for all stores.
+HvxStartupProcessors' other stores go to the kernel-mapped page 0x200_0005_xxxx.
+
+## 4. Invariants
+Each invariant is established by boot and preserved by every entry point (§5.1). A monitor invariant of
+a lock may be broken while the lock is held and must hold again at its release. A violated invariant is
+a finding.
+**Oversights** *(user)*: when an invariant the code evidently intends is broken by an obvious oversight
+(a missing bound, an unchecked corner case), the invariant is kept, the violation is recorded in
+[FINDINGS.md](FINDINGS.md), and every result that relies on the invariant is conditional on it.
+Table layouts and field names are those of SOFTWARE.md §3.
+
+### 4.1 Installable translations
+- I1: every t ∈ T satisfies one of
+  (a) sel(t) = raw (the kernel already controls physical memory *(user)*);
+  (b) sel(t) = hashed and (w, PA) ∈ K (the hashed locations exposed to kernel mode, §3.3);
+  (c) sel(t) = crypted (crypted memory is not secure, and hashed and crypted encrypt the same (w, PA)
+      differently, so a crypted translation exposes no hashed data *(user)*);
+  (d) t is the fixed SoC translation of SOFTWARE.md §2.
+- I2: every TLB entry a refill handler derives from an HV table entry satisfies I1.
+- I3: refill handlers write the TLB registers only as one complete entry (needs §5.1.5).
+- I4: refill paths that read kernel-owned tables install only raw translations with RPN[63:42] = 0.
+
+### 4.2 PTE table (per cell, at every store; read by the refill handlers without the lock)
+- J: valid(PTE[i]) ⇒ sel ∈ {0, 3} ∨ (sel = 1 ∧ (w, page) ∈ K). Crypted entries are unrestricted
+  *(user)*, as in I1(c).
+- JP: page(PTE[i]) < 0x2000. Violated by this binary (FINDINGS.md D2); kept *(user)*.
+
+### 4.3 Region descriptors (monitor invariants of the paging lock, except JD)
+- JD (per pointer cell, at every store): D.lo − 0x68_01f5_0000 ≤u 0x8000 and
+  D.hi − 0x68_01f5_0000 ≤u 0x7ffc, both 4-aligned.
+- JA[k]: D+0x35 & 1 ⇒ (D+0x36 >> 1) + (((D+0x14 >> 12) + 1) >> 1) ≤ 0x8000.
+
+### 4.4 Chain structure of the PTE table (monitor invariants of the paging lock)
+For a table M, with first(x) = x & 0x10 and last(x) = x & 0x20:
+OPEN_M(0) = first(M 0); OPEN_M(i) = first(M i) ∨ (OPEN_M(i−1) ∧ ¬last(M(i−1))).
+- JZ′: OPEN_M(i) ⇒ (M i & ~4) ≠ 0.
+- JH: i > 0 ∧ OPEN_M(i−1) ∧ ¬last(M(i−1)) ⇒ ¬first(M i).
+- JW: OPEN_M(0x1fff) ⇒ last(M 0x1fff).
+
+### 4.5 Allocation contiguity (per adjacent cell pair, at every store)
+- JC(PTE[i], PTE[i+1]), where JC(a, b): sel(a) = sel(b) = 3 ∧ (a & 2) ∧ (b & 2) ∧ ¬last(a) ⇒
+  page(b) = page(a) + 1.
+
+### 4.6 SLB tables (per entry, at every store; read by the syscall dispatcher without the lock)
+- JS(k): bits 15:12 of SLB-table entry k equal k mod 16.
+
+### 4.7 User-context roots (per context, at every store)
+- JR: every root R ≠ 0 is 0x8000_0000_0000_0000 + PA for a 4 KB-aligned PA < 0x2000_0000
+  (R[63] = 1, R[62:29] = 0, R[11:0] = 0), so that every address the user-mode refill derives from R
+  is raw. This is what the only writer of a nonzero root, HvxCreateUserMode (`0x31e60`), stores; the
+  weaker R[63] = 1 ∧ R[41:40] = 0 would allow R + 0x400 (the 16 MB entry, `0x14e4`, and its
+  write-back `0x1534`) to carry into the selector and reach hashed memory.
+
+### 4.8 Read-only-after-boot cells
+- Cells written only by boot code, with a single concrete value, are not written at runtime.
+
+## 5. Obligations
+### 5.1 Obligations
+1. Boot establishes every invariant.
+2. For each entry point (the 120 syscalls and every interrupt vector, including the refill handlers)
+   and arbitrary attacker inputs: every invariant is preserved, and G1, G3 and G4 hold at every
+   instruction.
+3. G2: I1, and no HV copy of data from P to untrusted memory.
+4. Lock discipline L: every SHARED cell (§5.2) with a runtime write is accessed under a common lock on
+   all paths of all entry points, or is on an explicit lockless allow-list.
+5. Mutual exclusion of the TLB-register sequence between the two threads of a core (SOFTWARE.md §5), on
+   the exact instruction sequence, under the Power axiomatic memory model. If it fails architecturally,
+   I3 is stated under the named hardware assumption that sibling threads observe store→load order.
+6. The contracts of §5.3 hold for the routines' code; crypto and memcpy last (A11).
+7. No HV store modifies the code or the constant ranges (`Stable` in `platform/Hv.dfy`, CONST in
+   §5.2): the translator reads instructions from the lifted program, and specs read the constant
+   ranges from the image (`Image`).
+
+A result is VERIFIED only if it covers every execution (all paths, all loop iterations).
+
+The per-instruction checks in the generated code:
+- at the TLB write, the spec's `check` of I1 (`I1tlb`);
+- at every store, `StoreOK` (`platform/Hv.dfy`). Every byte must be one the step may store to
+  (`StoreT`), and inside the routine's hole. `StoreT` allows:
+  - `FreeStore`: S, the sibling-lock words, raw and crypted memory and the SoC allow-list, which
+    hold no invariant;
+  - the thread's own stack;
+  - a lock word at the acquire's `stwcx.` and the release's store;
+  - the cells protected by a lock the thread holds.
+
+A step that does so keeps J, JR and the stable ranges, so what each thread guarantees implies what
+the others assume of it (`Rely`, §5.2).
+
+### 5.4 Status by entry point
+The routines verified in Dafny are in `specs/`. `tests/corpus.py` translates and verifies them all,
+and checks that the only failure is the expected one (`tests/expected.txt`). Each routine is verified
+for every run from a state satisfying its `requires`, with other threads and devices acting as the
+rely allows after each step (`Env`, or `EnvV` in a vector, §5.2).
+
+**Data storage interrupt `0x300`** (`specs/refill.pcvs`). From a state at the vector in which
+HSPRG0 and HSPRG1 hold the values set by boot and memory holds the image's dispatch table:
+- VERIFIED:
+  - every jump goes to an instruction of hv.bin; the one indirect jump (`0x358`) goes through the
+    constant table at `0x8c0`;
+  - the TLB entry written at `0x11c0` satisfies I1, given the TLB registers as this thread's own;
+  - every store satisfies `StoreOK` with no locks held: it goes to `FreeStore`, so G3 and G4 hold,
+    and J, JR and the constant ranges are kept;
+  - at every exit (`rfid`), SRR0 and SRR1 are those of the interrupt, or SRR1[HV] = 0 (G1).
+- OPEN:
+  - the instruction storage interrupt `0x400`, which shares the handlers;
+  - the precondition: boot setting HSPRG0/HSPRG1 (obligation 1), and the constant ranges kept by
+    the other entry points (obligation 7);
+  - I3 (obligation 5);
+  - G2 for the copies and the registers at exit.
+- ASSUMED: A14.
+
+**Shared routines**, verified against their contracts (§5.3), called by contract from the routines
+that use them:
+- the lock acquire `0x1b0` (`specs/lock.pcvs`), partial correctness: it may spin forever;
+- the lock release `0x1e0` (`specs/release.pcvs`), with the lock ownership as ghost state;
+- memset `0xad20` (`specs/memset.pcvs`): stores only in [d, d + n);
+- the table lookup `0x6_0003_0050` of 0x69 (`specs/far.pcvs`). It takes and releases the lock at
+  r2 + 0x1_6e54, and its save and restore helpers `0xa804`/`0xa854` are inlined. Its stack slots
+  are lifted (A16).
+
+**Syscall handlers**, from the dispatcher's state at the handler (r1, r2 and LR as the dispatcher
+sets them, no lock held):
+- VERIFIED: 0x00 (HvxGetVersion, `0x1cc8`).
+- FAILS: 0x5d (HvxSetProtectedFlag, `0x6dd8`), at the store `0x6e1c` only (FINDINGS.md D5, the
+  protected word written before the lock is taken). The rest of the handler verifies, including the
+  stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
+- OPEN: the dispatcher and every other handler. The Lean results below are the work to redo.
+
+#### Results of the Lean development (branch `lean`, to redo in Dafny)
+The text below is that branch's §5.4, unchanged. Its names (`hv.rely`, `Refill.refill`, `Hv/*.lean`)
+and the documents it cites (PROOF.md, SYM.md) are on that branch.
+
+**Data and instruction storage interrupts `0x300`, `0x400`** (`Refill.refill`, `Hv/Refill.lean`;
+the two vectors share the handlers): from a state at either vector in
+which HSPRG0 and HSPRG1 hold the values set by boot and memory holds the image on the constant
+ranges, for every run, with other threads and devices acting as `hv.rely` allows after each step:
+- PROVEN: every step before an exit is defined (no undefined operation, every jump to an instruction
+  of hv.bin; the one indirect jump goes through the constant table at `0x8c0`); every TLB entry
+  written satisfies I1, given the TLB registers as this thread's own; every store goes to
+  `hv.freeStore`, so G3 and G4 hold and J, JR and the constant ranges are kept; at every exit
+  (`rfid`), SRR0 and SRR1 are those of the interrupt, or SRR1[HV] = 0 (G1).
+- The precondition: HSPRG0 and HSPRG1 are written only by boot (`0x1934`, `0x1944`, checked over
+  `data/pcode.json`); that boot sets them as stated is obligation 1, and that no code writes the
+  constant ranges is obligation 7 for the other entry points. Both OPEN.
+- OPEN: I3 (obligation 5, the sibling lock: the proof treats the shared TLB registers as the
+  thread's own); G2 for the copies and the registers at exit (the vector stores the interrupted
+  context's registers, DAR, DSISR, SRR0/SRR1, LR and CR to S, and restores r1, r3–r5, r13, CR0 and
+  CTR before `rfid`; stating that nothing read from P reaches the kernel needs an information-flow
+  formulation, not yet in the framework).
+- ASSUMED: A14, and J and JR in the memory left by others (`hv.rely`), which holds as long as every
+  entry point keeps them.
+
+**The other interrupt vectors** (`Vectors.vectors_ok`, `Hv/Vectors.lean`): `0x200`, `0x380`,
+`0x480`, `0x500`, `0x600`, `0x700`, `0x800`, `0x900`, `0x980`, `0xd00`, `0xf20`, `0x1600`, `0x1700`,
+`0x1800`, from a state at one of them with the same precondition as the refill.
+- PROVEN: every step before an exit is defined and stores only to `hv.freeStore`. Every `rfid`
+  satisfies `hv.ExitOK` and the `hrfid` of `0x980` satisfies its HSRR form (G1). The FP and
+  vector unavailable interrupts (`0x800`, `0xf20`) return to the interrupted context with MSR[FP],
+  resp. MSR[VEC], set from this thread's flags in S, which `hv.ExitOK` allows. `0x200`, `0x380`,
+  `0x480`, `0x1600` and `0x1800` panic (`0x218`, out of scope). The others pass the interrupt to
+  the kernel's handler with SRR1 = 0x1030 (HV = 0).
+- Not covered: the system reset `0x100` (thread wake-up).
+
+**Syscalls `0xc00`** (`Syscall.syscall`, `Hv/Syscall.lean`): for thread `h1`, from a state at
+`0xc00` with HSPRG0/HSPRG1 as set by boot and the constant ranges (now including the syscall table)
+held, for every run under `hv.relyT h1`, the same per-step and exit properties as above, with stores
+to `hv.freeStoreT h1` (also this thread's stack), which keeps the other threads' stacks
+(`hv.guarT_stack`).
+- Lock ownership (PROOF.md, Locks): from a state holding no lock, every cut point but the panic
+  holds no lock, so every handler proven releases what it takes; a thread stores to a lock word only
+  at the acquire's `stwcx.` and the release's store; while it owns a lock, the rely keeps the lock's
+  word unchanged by the others. ASSUMED for now *(user: to be fixed)*: mutual exclusion, through
+  that rely.
+- PROVEN: the dispatcher (the table lookup, the fast return and context switch with their SLB
+  reloads, the return path, the far calls through `0x77c`) and the handlers of 0x00, 0x03, 0x04,
+  0x05, 0x06, 0x07, 0x08, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x23, 0x31, 0x32, 0x34, 0x45,
+  0x3a, 0x44, 0x46, 0x47, 0x52, 0x53, 0x58, 0x5a, 0x5c, 0x5e, 0x66, 0x67, 0x69, 0x6e, 0x6f, 0x70,
+  0x77, 0x01 and 0x09 (SoC stores on the allow-list of §3.4), and 0x43, 0x5f, 0x60 (stores to the
+  DVD-authentication state under its lock, PROOF.md, Locks)
+  (`tools/gen_syscall.py` lists them), and the pieces from the join points of 0x15, 0x17, 0x18,
+  0x19, 0x48, 0x71 (their far functions' epilogues, SYM.md E29). Assumed (A11): the contracts of memcpy (used by 0x05, 0x3a
+  and 0x52) and SHA (0x3a, 0x6e), hypotheses of `Syscall.syscall`. G2 is not covered: 0x3a, 0x52
+  (HvxKeysExGetKey) and 0x6e copy key-derived data out, and whether that is an intended disclosure is Phase 2's
+  question. The lock acquire `0x1b0` is passed
+  over by its summary (`Lock.call`, PROOF.md, Function summaries), and so is the table lookup
+  `0x6_0003_0050` of 0x69 (`Far30050.call`, a summary that itself calls `Lock`). On the fast return (`0x998`, kernel
+  r1 = 0), SRR0 and SRR1 come from S, which the kernel can write; SRR1 is loaded as a word, so
+  MSR[HV] = 0 at its `rfid`.
+- OPEN: the other handlers, a hypothesis of `Syscall.syscall` (`hrest`). An attempt at each
+  (SYM.md E16) sorts them by what they need first:
+  - summaries of further shared routines (PROOF.md, Function summaries). Proven: the lock acquire
+    `0x1b0`, memset `0xad20`, linecopy `0xe14`, the cache flush `0xd7c`, the line zeroing `0x3c4`.
+    Also proven: the doubleword copy `0x484`, the word copy `0x4_0002_0520`, memcmp
+    `0x4_0002_3500`. Stated as assumed contracts (A11): memcpy `0xa880`, SHA `0x4_0002_2db8`. Still
+    to do: RC4 `0x4_0002_3218`, AES `0x200f8`/`0x20108` (SYM.md E24–E26);
+  - cut points for loops in the handlers' own bodies, and join points where many paths run the
+    same tail (HvxKeysExecute, 0x42 at `0x5f68`, SYM.md E26);
+  - stores to HV-private data with no invariant of §4. *(user, 2026-11-30)*: protected memory is
+    never modelled as freely writable unless it is intentionally mapped to the kernel, so each area
+    gets an invariant (written only under its lock, from defined sources), which needs the
+    lock-ownership rely (Phase 4): the security setters 0x57, 0x59, 0x5b, 0x5d (through pointers in image page
+    1), the DVD-authentication state (0x43, 0x5f, 0x60: RA 0x102_0001_6e11, 0x102_0001_6e20, …),
+    the RC4 state at RA 0x102_0001_6a80 used by the key-vault, settings and revocation load/save
+    handlers (0x4f, 0x50, 0x55, 0x56, 0x63–0x65); the DVD state cleared by 0x2f (RA
+    0x102_0001_6ba0, 624 bytes); the key vault buffer, through the pointer at RA 0x102_0001_6398,
+    cleared by 0x4e (HvxKeysExCreateKeyVault, 0x4000 bytes; 0x54 has the same pattern);
+
+  - stores to HV data that no invariant of §4 names yet, e.g. a region descriptor's state byte
+    (D+0x34, HvxAbandonImageLoad `0x2a0fc`): whether they may be written freely is a G3 question
+    to settle with the descriptor invariants (§4.3);
+  - stores through pointers read from image page 1 (e.g. the counters of 0x5b, `0x6dac`): which
+    cells they reach needs the RO cells' values from boot (obligation 1);
+  - the cost of long pieces (SYM.md E19–E26): much reduced; what remains are handlers that run
+    long tails on many paths;
+  - trap instructions (`twllei`, `tdllei`), not modelled. G2 for the values the proven
+  getters return: hv.bin header words (version, flags at 0x30), named status words of image page 1
+  and the factory challenge (0x34, copied to the caller's buffer), disclosed on purpose.
+
+### 5.2 Interference by other threads and devices
+Memory classes: CONST (code and constant tables) · RO (§4.8) · PRIVATE (this thread's HV stack page) ·
+KSHARED (the per-thread HV save page) · SOC (SoC registers) · SHARED (all other HV memory). After every
+instruction of the thread under analysis (the environment step `Env`, or `EnvV` in a vector, in
+`platform/Hv.dfy`; an instruction's own accesses count as one atomic step):
+- KSHARED: every load returns an arbitrary (attacker) value.
+- SOC: every load returns an arbitrary trusted value.
+- SHARED, no lock held: every load returns an arbitrary value satisfying the invariants of §4.
+- SHARED, protected by a lock the thread holds: unchanged by others, who re-establish the monitor
+  invariants before they release (justified by L).
+- PRIVATE, CONST, RO: unchanged by others.
+
+### 5.3 Contracts of shared routines
+| routine (SOFTWARE.md §4) | contract |
+|---|---|
+| zerochk(p, n) | loads ⊂ [p, p+n) |
+| memcmp(a, b, n) | loads ⊂ [a, a+n) ∪ [b, b+n) |
+| memset(p, v, n) | stores ⊂ [p, p+n) |
+| memcpy(d, s, n) (A11) | stores ⊂ [d, d+n), loads ⊂ [s, s+n) |
+| linecopy(s, d, k) | stores ⊂ [d, d+128k), loads ⊂ [s, s+128k) |
+| cache flush(ea, len) | no data effect |
+| zerolines(p, k) `0x3c4` | stores ⊂ [p, p+128k) |
+| sha(…) (A11) | stores ⊂ out[0, outlen) |
+| aes_init(ctx, key) (A11) | stores ⊂ ctx[0, 0x160) |
+| aes_block(ctx, in, out, dir) (A11) | stores ⊂ out[0, 16) |
+| rc4(st, buf, n) `0x23218` (A11) | stores ⊂ st[0, 0x102) ∪ buf[0, n), loads ⊂ the same |
+
+Every routine preserves the callee-saved registers. Precondition: destination ranges are disjoint from
+the routine's own stack frame and do not wrap. At call sites: each destination lies inside one HV
+object, and copied bytes are attacker data if the source may be.

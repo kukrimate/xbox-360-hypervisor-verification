@@ -1,0 +1,8 @@
+# The lock release 0x1e0: li r4,0; sync; stw r4,0(r3); blr
+routine Release @ 0x1e0
+  range 0x1e0 0x1ec
+  modifies r4
+  requires LockWord(RealAddr(r3)) && r3 & 3 == 0
+  ghost    own == own_0 & !LockBit(RealAddr(r3_0))
+  reveal   OwnNext
+hint 0x1e8 LockStore(h1, 0x1e8, own, r3);

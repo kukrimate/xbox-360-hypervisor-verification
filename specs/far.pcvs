@@ -1,0 +1,35 @@
+# The table lookup 0x6_0003_0050 of HvxXexActivation (0xb368): lookup(key = r3, ids = r4) takes the
+# lock at r2 + 0x1_6e54 (Lock, by contract), searches the table at r2 + 0x1_6e60 for key (loop
+# 0x30094), compares the four doublewords at ids with the entry's (loops 0x30104, 0x30134), releases
+# the lock (Release, by contract) and returns a flag in r3. Saves r27-r31 and LR below r1 through the
+# shared helper 0xa804 (inlined), restores them through 0xa854 (reached by `ba`, returns to the caller).
+routine Far @ 0x30050
+  range 0x30050 0x30168
+  range 0xa854 0xa870
+  inline 0xa804 0xa81c 0x30058
+  calls Lock Release
+  modifies r3 r4 r7 r8 r9 r10 r11 r12 crall r2Save
+  saves    r1 r27 r28 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x280 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_6e54)) == 0
+  # ids (32 bytes at r4) lies outside our frame [r1 - 0x80, r1), without wrapping in real addresses
+  requires r4 & 0x3ff_ffff_ffff <= 0x3ff_ffff_ffe0 && RealAddr(r4) - RealAddr(r1 - 0x80) >= 0x80 && RealAddr(r1 - 0x80) - RealAddr(r4) >= 0x20
+  frame    0x80
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+loop 0x30094
+  invariant r1 == r1_0 - 0x80 && r29 == r2_0 + 0x1_6e54 && r27 == r4_0 && r9 == r2_0 + 0x1_6e60
+  invariant sl_m30 == r27_0 && sl_m28 == r28_0 && sl_m20 == r29_0 && sl_m18 == r30_0 && sl_m10 == r31_0 && sl_m8 == LR_0
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e54))
+loop 0x30104
+  invariant r1 == r1_0 - 0x80 && r29 == r2_0 + 0x1_6e54 && r27 == r4_0 && r9 == r2_0 + 0x1_6e60
+  invariant sl_m30 == r27_0 && sl_m28 == r28_0 && sl_m20 == r29_0 && sl_m18 == r30_0 && sl_m10 == r31_0 && sl_m8 == LR_0
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e54))
+loop 0x30134
+  invariant r11 < 4
+  invariant r1 == r1_0 - 0x80 && r29 == r2_0 + 0x1_6e54 && r27 == r4_0 && r9 == r2_0 + 0x1_6e60
+  invariant sl_m30 == r27_0 && sl_m28 == r28_0 && sl_m20 == r29_0 && sl_m18 == r30_0 && sl_m10 == r31_0 && sl_m8 == LR_0
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e54))
+# the restore helper: a cut point so the epilogue's queries do not carry the whole entry path
+loop 0xa854
+  invariant r1 == r1_0
+  invariant sl_m30 == r27_0 && sl_m28 == r28_0 && sl_m20 == r29_0 && sl_m18 == r30_0 && sl_m10 == r31_0 && sl_m8 == LR_0

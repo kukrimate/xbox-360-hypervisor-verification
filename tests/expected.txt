@@ -1,0 +1,3 @@
+# Expected verification failures of the spec corpus, one per line: ROUTINE PC REASON.
+# Every other check of every routine must verify.
+H5d 0x6e1c FINDINGS D5: the protected word is written before the lock is taken

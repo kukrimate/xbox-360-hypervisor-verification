@@ -1,0 +1,12 @@
+# The lock acquire 0x1b0: lwarx; if the word is 0, stwcx. of r3; else (or if the store fails)
+# spin on a plain load (0x1cc) and retry. Partial correctness (it may spin forever).
+routine Lock @ 0x1b0
+  range 0x1b0 0x1dc
+  modifies r4 cr0
+  requires LockWord(RealAddr(r3)) && r3 & 3 == 0
+  requires own & LockBit(RealAddr(r3)) == 0
+  ghost    own == own_0 | LockBit(RealAddr(r3_0))
+  reveal   OwnNext
+hint 0x1bc LockStore(h1, 0x1bc, own, r3);
+loop 0x1b0
+loop 0x1cc

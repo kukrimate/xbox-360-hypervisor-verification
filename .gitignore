@@ -1,0 +1,10 @@
+# build output (pcvr/target is a symlink to /llm: the root disk is full)
+pcvr/target
+# generated Dafny and logs (tests/corpus.py, tests/mutants.py), lift output
+out/
+mut/
+gen/
+__pycache__/
+*.pyc
+# the Lean build of branch `lean`
+.lake/

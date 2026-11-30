@@ -1,0 +1,29 @@
+# The data storage interrupt 0x300: the TLB refill (SOFTWARE.md §2; Lean Refill.refill, Hv/Refill.lean,
+# SPEC §5.4). From the vector with HSPRG0/HSPRG1 as boot sets them and the dispatch table of the image,
+# under hv.rely (EnvV): every jump goes to an instruction (the table jump 0x358 to a handler), I1 holds
+# at the TLB write 0x11c0, every store is to FreeStore (StoreOK with no hole and no locks), and at
+# every rfid, ExitOK (G1).
+routine Refill @ 0x300
+  vector
+  range 0x300 0x360
+  range 0xb9c 0xbf4
+  range 0x1018 0x1548
+  range 0x1604 0x16b8
+  # G2 is open (SPEC §5.4): no claim about the registers at exit
+  modifies CTR DABR LR PPE_TLB_Index PPE_TLB_RPN PPE_TLB_VPN SPRG0 SRR0 SRR1 crall r0 r1 r13 r3 r31 r4 r5
+  jumps 0x358 0x1070 0x1248 0x12bc 0x10c4 0x12f0 0x1338 0x1124
+  requires HSPRG1 == h1 && HSPRG0 & 0xffff_ffff_ffff_8fff == 0x62_001b_0000
+  requires Image(mem)
+  check 0x11c0 I1tlb(PPE_TLB_RPN, r3)
+  hint 0x350 KeptImage(mem_0, mem); ImageEntry(mem, r1 >> 1);
+  ensures ExitOK(SRR0_0, SRR1_0, SRR0, SRR1)
+  reveal J, JR, Jpte, PteAddr, RootAddr, JRroot, RealAddr, I1tlb, InK, ExitOK, FreeStore, SocAllow, InHole, StoreT, FreeStoreT, InStack, StackR, InR, Stable, Boot, LockWord, OwnedCell, ValidH1
+# the TLB write sequence and the sibling-lock loops (Refill.A): I1 of r1/r3, r13 this thread's lock word
+loop 0x11b8
+  invariant I1tlb(r1, r3) && r13 & !0xc040 == 0x6a_01f6_0000
+loop 0x1200
+  invariant I1tlb(r1, r3) && r13 & !0xc040 == 0x6a_01f6_0000
+loop 0x1214
+  invariant I1tlb(r1, r3) && r13 & !0xc040 == 0x6a_01f6_0000
+loop 0x1220
+  invariant I1tlb(r1, r3) && r13 & !0xc040 == 0x6a_01f6_0000
