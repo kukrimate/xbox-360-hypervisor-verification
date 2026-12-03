@@ -186,8 +186,14 @@ for (`SocAllow`, `platform/Hv.dfy`):
 | 0x200_0002_2028, 0x200_0004_4000, 0x200_0004_4100, 0x200_0004_4200, 0x200_0004_6000, 0x200_0004_6100 | HvxSetSocRegister, when bit 0x4 of the header flag word 0x30 is set (`0x7a40` sets it) | the kernel's |
 | 0x200_0001_fff0, 0x200_0001_fff8 | HvxStartupProcessors (0x01) | constant |
 | 0x200_0006_11a0 | HvxEnableTimebase (0x44) | its old value with bit 0x100 set or cleared by the kernel |
+| 0x200_0006_0300 | HvxLockL2 (0x26): L2RMTSetup, PMW + 0x300 (XenonSOC.h), the L2 replacement management table, cache replacement only (CBE Handbook §6.3.2) | the kernel's, if its RMT0 byte has 0 or at least 4 bits set (FINDINGS D7) |
+| 0x200_0003_3010, 0x200_0003_3200 (FSB TTX), 0x200_0004_3000, 0x200_0004_3010, 0x200_0004_3200, 0x200_0004_7120 (FSB LTX) | HvxFsbInterrupt (0x25): the bus retrain and status clear (FINDINGS D6) | constant, or read back from the SoC |
 
 The values are documented, not checked: the guarantee is on store addresses, as for all stores.
+The last two rows (2026-12-03) are by the policy's own test: 0x25's addresses and values are out of
+the kernel's reach (constants, as 0x01's), and 0x26's register is an interface the HV evidently
+intends (it checks the value first); the register semantics are from XenonSOC.h (branch
+`exploration`) and the CBE Handbook, the FSB registers' only from the block names.
 HvxStartupProcessors' other stores go to the kernel-mapped page 0x200_0005_xxxx.
 
 ## 4. Invariants
@@ -332,7 +338,7 @@ thread's rely (`Env`):
 dispatcher's state at the handler (r1, r2 and LR as the dispatcher sets them, r13 = HSPRG0, no lock
 held, the boot facts). It must return to `0xb5c` with r1, r13 and LR unchanged, no lock held,
 memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
-- VERIFIED (48 syscalls, 46 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
+- VERIFIED (50 syscalls, 48 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
   `farstubs.pcvs`, `farlocks.pcvs`, with the shared routines of `helpers.pcvs`):
   - 0x00 (HvxGetVersion), 0x03, 0x06, 0x07, 0x0a, 0x0e, 0x31, 0x32, 0x53, 0x58, 0x5a, 0x5c, 0x77:
     no calls;
@@ -357,6 +363,9 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   - 0x0f: under the lock `0x6920`, reads the PTE of a kernel page and its NIB nibble (the page
     table at RA 0x168_01f5_0000, SOFTWARE.md; the values left arbitrary, `havoc`) and returns them
     combined; its callee 0x29838, which writes into the caller's frame, is inlined;
+  - 0x25 (HvxFsbInterrupt): the bus retrain, fixed stores to the FSB registers (§3.4; FINDINGS D6);
+  - 0x26 (HvxLockL2): the replacement-management range registers and L2RMTSetup (§3.4; FINDINGS
+    D7), under the lock 0x6aa8;
   - 0x6c: checks a kernel buffer's AES-CMAC under a key of the key table against the kernel's MAC,
     under 0x6668 (CmacAes, CmpCt, A11; the MAC in its frame); stores nothing else;
   - 0x6a: decrypts a 16-byte key from the kernel with AES-CTR (AesKey, AesCtr, A11) under a key
@@ -376,7 +385,7 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
 - FAILS: 0x5d (HvxSetProtectedFlag, `0x6dd8`), at the store `0x6e1c` only (FINDINGS.md D5, the
   protected word written before the lock is taken). The rest of the handler verifies, including the
   stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
-- ASSUMED (the dispatcher's result depends on them): the other 71 distinct targets of the table.
+- ASSUMED (the dispatcher's result depends on them): the other 69 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
   0x3c-0x3f (0x5348 writes a key into a buffer in the handler's frame, which `buffer` allows; it
   needs a contract, and the handlers call the far crypto routine `0xb458` (0x23060), which needs
@@ -388,10 +397,7 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   the tables at r2 + 0x1_0130 and 0x1_0330 under the lock `0x62c0`, which the protection map does
   not list); the routine `0x3830` that several handlers call (writes through the boot-fact
   pointer, RA 0x164_01f1_8610, under the lock `0x665c`, not listed either); 0x33 (passes the key area to `0x4_0002_0060`);
-  0x1c and 0x4b (write PTEs: they need J's preservation, G2, not proved for any handler yet); SoC
-  stores outside the allow-list: 0x25 (RA 0x200_0003_3010/3200, 0x200_0004_3000/3010/3200/7120)
-  and 0x26 (RA 0x200_0006_0300, after setting the data-breakpoint SPRs DRSR/DRMR/DCIDR from the
-  kernel's arguments). 0x73
+  0x1c and 0x4b (write PTEs: they need J's preservation, G2, not proved for any handler yet); 0x73
   jumps (`bctr`) to an address it loads from a table whose pointer is at r2 + 0x1_6ad8, set at run
   time: it needs a fact about that table first.
 
@@ -563,7 +569,8 @@ smaller than the map, never larger.
     needs crypto contracts not yet read (`0xb3c0`, `0xb3f8`, `0xb498`, `0xb448`);
   - everything else written is written with no lock by some syscall: the slots [B+0x18, B+0x4000)
     (0x38: memset/memcpy at 0x7ca0/0x7cb4; 0x33 and 0x30 under 0x6a90/0x6a98), [B+0x4000,
-    B+0x8000) (0x4e, 0x4f, 0x51), [B+0xf800, B+0xfc00) (0x54-0x57, 0x59, 0x5b; 0x30 under 0x6a98)
+    B+0x8000) (0x4e, 0x4f, 0x51), [B+0xf800, B+0xfc00), the security settings of FINDINGS D5 (0x54-0x57,
+    0x59, 0x5b; 0x30 under 0x6a98)
     and [B+0xfd80, B+0xfe00) (0x38). No lock covers them, so none are owned cells, and the
     handlers writing them stay assumed: under the lock discipline (§5.1, 4) each such range is a
     finding unless it goes on the lockless allow-list, which is the user's decision (open).

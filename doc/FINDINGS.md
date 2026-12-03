@@ -53,6 +53,44 @@ reproduced in Dafny: `specs/h5d.pcvs` fails at the store `0x6e1c` and only there
 memory is written only under its lock *(user)*, and these stores hold none. Recorded as a bug
 *(user, 2026-11-30)* unless shown otherwise; the rule stays, and these handlers stay unproven.
 
+## D6: HvxFsbInterrupt retrains the bus without a lock
+HvxFsbInterrupt (0x25, `0x27f0`) takes no lock and no arguments. It reads, modifies and writes
+the FSB LTX control register at RA 0x200_0004_3000 (`0x28a4`-`0x28bc`), starts a retrain at LTX +
+0x7120 and polls LTX + 0x7100 (`0x2884`-`0x2898`), and clears the TTX/LTX status registers (+0x3010
+from +0x3200, then +0x3200 = 0). The kernel can run it on several threads at once: the
+read-modify-write can lose an update and two retrain handshakes can interleave. Every value is a
+constant or a SoC read-back, so no HV memory is at stake (its stores are on the SoC allow-list,
+SPEC §3.4); the effect is on the bus, which XenonSOC.h does not document. Open: whether the
+interleaving can hang or corrupt bus traffic (denial of service is out of scope, SPEC §1; anything
+beyond that would matter). Found 2026-12-03 reading the code for the allow-list.
+
+## D7: the L2 RMT check of HvxLockL2 is bypassed by the range registers it also sets
+HvxLockL2 (0x26, `0x2910`) writes the kernel's r7 to L2RMTSetup (PMW + 0x300) only if its RMT0 byte, the
+default class, has 0 bits set (all 8 ways, CBE Handbook §6.3.2) or at least 4 (`0x2944`-`0x2984`):
+the default class keeps at least half the L2. But the same call sets the kernel's DRSR/DRMR/DCIDR
+pair (`0x3e0`/`0x3f0`), unchecked, and a range applies to loads and stores with RSR[62] = MSR[DR]
+(Handbook §6.3.1.3): with RSR[62] = 0 it matches real-mode accesses, the HV's own. The kernel can
+so put an HV address range into a class whose RMT entry (RMT1-7, unchecked) has one way. Effect:
+cache allocation only (no memory contents or translations change), so no invariant of SPEC is
+broken; it lets the kernel shape the HV's L2 behaviour, e.g. for cache-timing observation of HV
+crypto. Recorded as a weakness of the check, not a G-violation. Found 2026-12-03.
+
+## D8: DVD-authentication results carry stale HV stack words to the kernel
+Several DVD-authentication paths store a 10-word result into r2 + 0x1_6e28..0x1_6e50 (under the
+DVD lock `0x6e50`) by copying 10 words from their frame at r1 + 0x50, of which they initialise
+only the first one or two: HvxDvdAuthRecordXControl 0x2a (`0x26b10`, frame 0xa40: `stw` at `0x26c24` only, copy
+`0x26c30`-`0x26c40`; also `0x27248`), HvxDvdAuthGetNextLBAIndex 0x2d (`0x27928`, frame 0x90: `0x27990`, copy
+`0x2799c`-`0x279ac`; `0x27a00`/`0x27a10`, copy `0x27a20`-`0x27a30`), and the conditional acquire
+`0x25970` on its failure path (`0x259ac`-`0x259c4`, copy `0x259d4`-`0x259e4`). HvxDvdAuthGetAuthResults
+0x5e (`0x25760`) copies the whole block r2 + 0x1_6e20..0x1_6e50 to the kernel's buffer (KBuf
+`0x25840`, copy `0x25868`-`0x25878`). So up to 8 words of HV stack, left there by earlier HV code
+at that depth (h1 + 0x150c..0x152f for 0x2a, h1 + 0x1ebc..0x1edf for 0x2d), reach the kernel (G2).
+Verified 2026-12-03: the data flow above (no other store to r1 + 0x54..0x77 on those paths, the
+callees' frames lie below r1). Open: what can lie at those addresses when the path runs (a stack
+history over the other handlers: e.g. 0x3c keeps a decrypted key at h1 + 0x1ea8..0x1eb8, just
+below 0x2d's window; deep crypto frames may reach 0x2a's), and so the severity. Also open: 0x5e's
+gate (`0x25808`-`0x2582c`: r4 = 0 and the header flags at 0x30).
+
 ## Decisions (user)
 - JP and JH stay invariants; D2 and D4 are their known violations.
 - No assumption about image placement is added to exclude D4.

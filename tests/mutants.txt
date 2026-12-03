@@ -320,3 +320,15 @@ spec: farlocks.pcvs
 old:   frame 0xa0\n  buffer -0x50 0x10\n
 new:   frame 0xa0\n  # (no buffer)\n
 expect: 0x600030e3c~H6c_Miss
+--
+name: vacuity: 0x25 returns after the bus retrain
+spec: handlers.pcvs
+old: routine H25 @ 0x27f0
+new: routine H25 @ 0x27f0\n  check 0x2904 false
+expect: 0x2904~check
+--
+name: vacuity: 0x26 returns after setting L2RMTSetup
+spec: handlers.pcvs
+old: routine H26 @ 0x2910
+new: routine H26 @ 0x2910\n  check 0x29c8 false
+expect: 0x29c8~check

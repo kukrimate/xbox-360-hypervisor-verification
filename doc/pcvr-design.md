@@ -723,6 +723,40 @@ K, + N) by `Load(mem, ...)`; each call asserts those bytes miss each lifted slot
 untested by a verified handler, is kept outside the repo. 0x41 and 0x42 call HmacSha too, but
 need RC4 (0xb4b0/0xb4b8) and RSA (0xb3d8) contracts besides.
 
+### 10. Proposal (to agree): PTE and root stores, J and JR checked at the store (2026-12-03)
+Blocks 0x13, 0x1c, 0x4b (PTE stores) and 0x20 (JR's roots). Today no verified store may touch a
+PTE or root cell (neither free nor owned), and that alone keeps J and JR: the generated code never
+checks them, since every `Env` step ensures `J` and `JR` of the memory it returns (`platform/Hv.dfy`).
+Allowing such stores without a check would let `Env` hide a broken J, so the check must be at the
+store. Following the Lean plan (branch `lean`, PLAN.md Phase 4, item 2):
+- **`ValOK(a, n, v)`**, a new conjunct of the guarantee asserted at every store next to `StoreOK`:
+  a store that overlaps a PTE word is an aligned 4-byte store with `Jpte(v)`; one that overlaps a
+  root cell is an aligned 8-byte store with `JRroot(v)`; any other store, true. Since J is "per
+  cell, at every store" (SPEC §4.2: the refill handlers read PTEs without the lock), this is the
+  whole obligation for J and JR; no monitor reasoning is needed for them.
+- **The cells:** PTE (and NIB) cells become owned cells of the paging lock 0x6920, roots of
+  0x62c0, each only after a writer census shows every writer holds that lock (SPEC §5.5 rule).
+- **Callees:** `OwnedRange` and `RangeFree` stay disjoint from PTE and root cells, so memset or
+  memcpy can never write them; a callee that must (none known) would need its own value check.
+- **Cost:** one more assert per store; for stores into the frame or free memory it is discharged
+  by the address alone (not a PTE or root address). To measure on the corpus before adopting.
+- **Scope:** J and JR give I1 (G2's translation part) for these handlers. The paging lock's
+  monitor invariants (the chain invariants JZ', JH, JW; JP, JD, JA) are a second step, with the
+  SP / create / free obligations and lemmas C1, C2 of the Lean PROOF.md; until then the handlers
+  are verified for G1, G3, G4, J and JR, and SPEC says so.
+
+### 11. Proposal (to agree): two holes, and lifted slots that are dead (2026-12-03)
+Blocks 0x3c-0x3f (§9, "Where it stops"). Two textbook pieces:
+- **A second hole** (`hole2 LO LEN`): a contract may write its own stack and one more range, e.g.
+  AesBlock's output in the caller's frame. The call keeps memory outside both (`KeptCall` per
+  hole), and the caller checks `N_Miss` for each. Sound as the union is what the callee may write.
+- **Live slots only** in `N_Miss`: a backward liveness analysis over the lifted slots (Kildall, as
+  the stack analysis), and at each call `N_Miss` against the slots live after it, as a
+  conjunction of per-slot `Clear`s; every dead slot the hole may cover is havocked after the call
+  (a fresh value), so the model stays a refinement whatever the callee wrote there. 0x5348's saved
+  r31/LR are dead once it returns, so HmacSha may cover them.
+With both, 0x3c inlines 0x5348 unchanged; `stackargs` (§9) carries HmacSha's stack arguments.
+
 ## What `pcv.py` features carry over
 
 All of them: the spec language (minus `slots`, plus slot names in invariants), `frame`, `writes`,

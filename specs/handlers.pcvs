@@ -203,3 +203,37 @@ loop 0x5aa4   # the block from the kernel's buffer into the frame: CTR bytes lef
 loop 0x5aec   # the block to the kernel's buffer r30: CTR bytes left
   invariant r1 == r1_0 - 0x1f0 && 1 <= CTR && CTR <= 0x10 && r10 == r1_0 - 0x40 + 0x10 - CTR
   invariant r30 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r30 & 0x3fff_ffff) + CTR <= 0x2000_0000
+
+# 0x26 (HvxLockL2): under the lock 0x6aa8, sets one pair of the replacement-management address-range registers
+# (DRSR/DRMR/DCIDR 0 or 1, by r3: 0x3e0/0x3f0, inlined) and the L2 replacement management table
+# L2RMTSetup (PMW + 0x300) to the kernel's r7, unless its RMT0 byte has 1-3 bits set (then it
+# writes nothing). Cache replacement control only (CBE Handbook §6.3.1; XenonSOC.h); the register is
+# on the allow-list (SPEC §3.4).
+routine H26 @ 0x2910
+  range 0x2910 0x29d0
+  range 0xa850 0xa870
+  inline 0xa800 0xa81c 0x2918
+  inline 0x3e0 0x3ec 0x29a4
+  inline 0x3f0 0x3fc 0x29ac
+  implements Handler
+  calls Lock Release SocBase
+  frame 0x90
+  reveal ExitOK, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, RealAddr, ValidH1, LockWord, OwnedCell, LockBit, OwnNext
+
+# 0x25 (HvxFsbInterrupt): no arguments, no lock. If the doubleword at r2 + 0x1_6aa0 is below
+# 0x710700: if bit 46 of LTX + 0x3000 is set (and the word at r2 + 0x1_6ab0 is at most 0x58110011), touches
+# its code page and this thread's HSPRG1 page into the cache (TouchLines), starts a retrain at LTX +
+# 0x7120 and waits for LTX + 0x7100 to report 0xe, then sets fixed bits of LTX + 0x3000 and writes
+# TTX + 0x3010; then clears the LTX status (0x3010 = !0x3200, 0x3200 = 0). Always clears the TTX
+# status the same way. Every store a constant or a SoC read-back: on the allow-list (SPEC §3.4).
+routine H25 @ 0x27f0
+  range 0x27f0 0x290c
+  range 0xa858 0xa870
+  inline 0xa808 0xa81c 0x27f8
+  inline 0x4cc 0x4d4 0x2868
+  implements Handler
+  calls SocBase TouchLines
+  frame 0x80
+  reveal ExitOK, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, RealAddr, ValidH1
+loop 0x288c   # waiting for the retrain
+  invariant r1 == r1_0 - 0x80 && r31 == 0x8000_0200_0004_0000 && r30 == 0x8000_0200_0003_0000

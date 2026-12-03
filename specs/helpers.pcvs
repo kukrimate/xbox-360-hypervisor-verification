@@ -47,3 +47,11 @@ routine Ret0 @ 0x2bb8
   range 0x2bb8 0x2bbc
   modifies r3
   ensures  r3 == 0
+
+# 0x84a8: loads one byte of each of r4 128-byte lines from r3 (bringing them into the cache; 0x25
+# runs from the cache while it retrains the bus); loads only
+routine TouchLines @ 0x84a8
+  range 0x84a8 0x84dc
+  modifies r0 r3 r4 r10 r11 crall
+loop 0x84b4
+  invariant true

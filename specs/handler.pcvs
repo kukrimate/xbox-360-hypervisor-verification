@@ -13,6 +13,10 @@ contract Handler
   modifies TBLw TBUw CTRLw
   # the carry: memcpy (0x52) changes it; G1 and G3 need nothing of it
   modifies xer_ca
+  # the replacement-management address-range registers (0x26 sets one pair): cache replacement
+  # only (CBE Handbook §6.3.1.3), in no invariant
+  reads    DRSR0 DRMR0 DCIDR0 DRSR1 DRMR1 DCIDR1
+  modifies DRSR0 DRMR0 DCIDR0 DRSR1 DRMR1 DCIDR1
   # the stack pointer, the save-page pointer and the return address come back unchanged
   saves    r1 r13 LR
   requires r1 == h1 + 0x1ef8 && r2 == 0x2_0000_0000 && LR == 0xb5c && own == 0
