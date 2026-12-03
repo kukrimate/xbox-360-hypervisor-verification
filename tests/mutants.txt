@@ -248,3 +248,9 @@ spec: handlers.pcvs
 old: routine H05 @ 0x31b0
 new: routine H05 @ 0x31b0\n  check 0x324c false
 expect: 0x324c~check
+--
+name: vacuity: the far handler 0x0f returns from its inlined callee 0x29838 (frame and saves lifted)
+spec: farlocks.pcvs
+old: routine H0f @ 0xb270
+new: routine H0f @ 0xb270\n  check 0x29c1c false
+expect: 0x400029c1c~check

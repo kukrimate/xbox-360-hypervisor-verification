@@ -673,6 +673,15 @@ function returns to the dispatcher.
   elsewhere must be on free memory (`RangeFree` of the destination, below real address 2^40).
 - **Registers a callee restores** (`saves`, `ensures x == x_0`) keep their value in the stack
   analysis across the call, so a caller of `Far` (0x69) still knows r1 after it.
+- **Callees with their own frames, inlined** (0x0f): a callee that writes its result into the
+  caller's frame (0x29838 through r4 = r1 + 0x50) is inlined at its one call site (`inline LO HI
+  RET` on the callee, its save helper and its shared epilogue), and `frame` covers the callees'
+  frames too (0x70 + 0x80 + 0x60). Two rules of the stack analysis make the inlined saves and
+  restores slots: `or rD,rS,rS` (`x | x`, `x & x`) is a copy, and an 8-byte store of a known value
+  to entry r1 + k is remembered (`Var::Slot(k)` in the state) until a store may overlap it, so the
+  reload of a saved r31 or LR keeps its value. A store to an unknown address forgets all cells;
+  calls keep them (each call asserts that the frame is outside its callee's hole). The analysis
+  stays untrusted: every address it decides is asserted.
 
 ### 9. Proposal (not agreed yet): callees that write two ranges
 `Kept(h1, lo, len, m0, m)` has one hole, the stack bytes a routine may change. Some assumed

@@ -21,6 +21,8 @@ pub fn eval(e: &Expr, st: &State) -> Option<Val> {
         Expr::Var(v) => st.get(v).copied(),
         Expr::Const(c) => Some(Lin(false, *c)),
         Expr::Op(Opk::Trunc(8), a) => eval(&a[0], st),
+        // x | x = x & x = x: the register move `or rD,rS,rS`
+        Expr::Op(Opk::Bin("|" | "&", 8), a) if a[0] == a[1] => eval(&a[0], st),
         Expr::Op(Opk::Bin("+", 8), a) => match (eval(&a[0], st)?, eval(&a[1], st)?) {
             (Lin(x, i), Lin(y, j)) if !(x && y) => Some(Lin(x || y, i.wrapping_add(j))),
             _ => None,
@@ -64,11 +66,33 @@ pub fn walk(
                 set(&mut st, v, x);
                 out.push(s.clone());
             }
-            Stmt::Load { dst, ea, .. } => {
-                out.push(f(Seen::Load(s, eval(ea, &st))));
-                st.remove(dst);
+            Stmt::Load { dst, ea, n, .. } => {
+                let a = eval(ea, &st);
+                out.push(f(Seen::Load(s, a)));
+                // an 8-byte load from a stack cell whose value is known
+                let x = match a {
+                    Some(Val::Lin(true, k)) if *n == 8 => st.get(&Var::Slot(k as i64)).copied(),
+                    _ => None,
+                };
+                set(&mut st, dst, x);
             }
-            Stmt::Store { ea, .. } => out.push(f(Seen::Store(s, eval(ea, &st)))),
+            Stmt::Store { ea, v, n, .. } => {
+                let a = eval(ea, &st);
+                let x = eval(v, &st);
+                out.push(f(Seen::Store(s, a)));
+                // the stack cells (8 bytes at entry r1 + k) it may overlap lose their value;
+                // an 8-byte store to a known cell gives it the stored value
+                match a {
+                    Some(Val::Lin(true, k)) => {
+                        let k = k as i64;
+                        st.retain(|c, _| !matches!(c, Var::Slot(j) if *j < k + *n as i64 && k < *j + 8));
+                        if *n == 8 {
+                            set(&mut st, &Var::Slot(k), x);
+                        }
+                    }
+                    _ => st.retain(|c, _| !matches!(c, Var::Slot(_))),
+                }
+            }
             Stmt::Call(c) => {
                 for r in outs(c) {
                     st.remove(&Var::Reg(r));
@@ -101,7 +125,10 @@ fn join(a: &State, b: &State) -> State {
 }
 
 /// The state before each reachable instruction (Kildall). At the entry r1 = entry r1 + 0; a call
-/// makes its callee's outputs unknown; the uniques are cleared at each instruction.
+/// makes its callee's outputs unknown; the uniques are cleared at each instruction. The state also
+/// holds the 8-byte stack cells (`Var::Slot(k)`, entry r1 + k) stored with a known value (a saved
+/// r1 or pointer into the frame, reloaded by an inlined callee's epilogue); a call keeps them,
+/// since each call asserts that the frame lies outside its callee's hole.
 pub fn analyse(cfg: &Cfg, outs: &dyn Fn(&str) -> Vec<String>) -> BTreeMap<u64, State> {
     let mut inn: BTreeMap<u64, State> = BTreeMap::new();
     inn.insert(cfg.entry, State::from([(Var::Reg("r1".into()), Val::Lin(true, 0))]));
