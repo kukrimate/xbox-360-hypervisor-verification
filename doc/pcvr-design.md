@@ -431,6 +431,170 @@ segment 8/9 and user-mode paths need the PTE and root shapes. Mutation check: dr
 **Out of scope here, as in Lean:** I3 (the sibling lock), G2, `0x400` (the same handlers; a second
 spec once `0x300` verifies).
 
+## Syscalls: the dispatcher and the handler contract (design, 2026-12-03, for review)
+
+### Goal
+Reproduce Lean's `Syscall.syscall` (branch `lean`, `Hv/Syscall.lean`; SPEC §5.4) in two independent
+parts:
+- **The dispatcher.** For thread `h1`, from a state at `0xc00` (SRR0/SRR1 as the `sc` set them,
+  HSPRG0/HSPRG1 as boot sets them, the image on the constant ranges, no lock held), under the
+  thread's rely:
+  - every store passes `StoreOK`;
+  - every jump goes to an instruction of hv.bin;
+  - every `rfid` satisfies `ExitOK`.
+
+  This holds provided every handler the table names meets one contract, `Handler`.
+- **Each handler**, verified against `Handler`.
+
+Lean expressed the dispatcher's reliance on the handlers as the hypothesis `hrest`. Here it becomes
+a list: the table's 118 distinct targets, each either verified against `Handler` or still assumed.
+SPEC §5.4 and `tests/corpus.py` report that list.
+
+### The code (hv.bin; SOFTWARE.md §6)
+- `0xc00`–`0xc30`: saves r1 and r4 to the save page S, at HSPRG0 + 0x38 and + 0x48. Then it
+  branches:
+  - to the panic `0x218` if SRR1 < 0;
+  - to `0xa5c` on cr4 (from SRR1);
+  - to the fast return `0x998` if the kernel's r1 is 0;
+  - otherwise to `0xb04`.
+- `0xb04`: panics if r0 ≥ 0x78 (`0xa10`).
+- `0xb1c`–`0xb38`: loads the word at EA 0x2_0001_5fd0 + 4·r0 (RA 0x102_0001_5fd0, already in
+  `Stable`), and panics if it is above 0xffff.
+- `0xb3c`–`0xb58`: sets LR to that word, sets r1 = HSPRG1 + 0x1f00, pushes r2 (`stdu`, so
+  r1 = h1 + 0x1ef8), sets r2 = 0x2_0000_0000, and calls `blrl`.
+- `0xb5c`–`0xb98`: clears r0 and r4–r12, restores r2 from the stack, and restores LR, r1 and r13
+  from S. Then `rfid`.
+- The SLB-reload loops `0x9cc`, `0xac8` and `0xbc0` belong to the fast return, the context switch
+  and the fault return. The other exits are `0xa0c`, `0xa58`, `0xb00` and `0xbf4`.
+
+The table holds 120 words: 118 distinct handler addresses, from `0xc34` to `0xb368`, with `0x2bb8`
+three times. Every handler returns to `0xb5c` through `blr`, or panics. The only `rfid`s are the
+dispatcher's (Lean's `exits`), so a single call contract covers every handler.
+
+### 1. The handler contract
+A new spec block declares a contract without code:
+
+```
+contract Handler
+  reads    r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 ... SRR0 SRR1 HSPRG0 HSPRG1   # grows as handlers need
+  modifies r0 r3 r4 ... SRR0 SRR1 ...                                       # grows as handlers need
+  saves    r1 r13
+  requires r1 == h1 + 0x1ef8 && r2 == 0x2_0000_0000 && LR == 0xb5c && own == 0
+  requires r13 == HSPRG0 && HSPRG1 == h1 && HSPRG0 & 0xffff_ffff_ffff_8fff == 0x62_001b_0000
+  requires BootFacts(mem)
+  hole     RealAddr(h1 + 0x200), 0x1cf8          # this thread's stack below the pushed r2
+  ensures  own == 0 && ExitOK(SRR0_0, SRR1_0, SRR0, SRR1)
+```
+
+- **Origin.** These are Lean's `A` at a handler entry and at `0xb5c`, together with its `Base`.
+  Memory is covered by `MemPost` with the hole:
+  - the stable and boot ranges are kept;
+  - J and JR hold;
+  - the stack at and above r1 is kept, so the pushed r2 survives.
+
+  Stores anywhere else are covered step by step by `StoreOK`, as everywhere.
+- **In Dafny.** pcvr writes `Handler.dfy`: a method with this header and no body, marked
+  `{:axiom}`. The dispatcher calls it.
+- **Implementing it.** A handler spec says `implements Handler`. pcvr then builds that method's
+  parameters, `requires`, `ensures`, hole and frame from the same contract text, so the handler is
+  verified against exactly the header the dispatcher assumes. The handler spec adds only what is
+  local to it: `frame` (lifted slots), `calls`, loops, hints, `reveal`.
+- **Translator checks:**
+  - a handler that implements a contract reads only the contract's `reads` and writes only its
+    `modifies`;
+  - its frame lies inside the contract's hole (`FrameOK` already places it on the stack).
+- **Already-verified handlers.** The specs of GetVersion (0x00) and 0x5d are restated as
+  `implements Handler`. Their current `requires` are the contract's first line.
+
+### 2. The table call
+A spec line names the call site, the table and the contract:
+
+```
+calls table 0xb58 0x2_0001_5fd0 0x78 Handler
+```
+
+pcvr emits two things at the `blrl`:
+- `assert SysEntry(LR);`, where `SysEntry(t)` is the disjunction of the 118 table values;
+- then a call by the contract `Handler`.
+
+- **Where the values come from.** A generated, committed file `platform/SysTable.dfy` holds
+  `SysEntry` and `SysTable(m)`: the 120 table words of hv.bin, as loads from m. It also holds the
+  lemma `SysTableEntry(m, i)`: `SysTable(m) && i < 0x78 ==> SysEntry(Load(m, …, 4))`, by an `if`
+  chain like `ImageEntry`.
+- **Keeping it honest.** `tests/corpus.py` regenerates the file from hv.bin and fails if it
+  differs.
+- **Why the assertion.** The abstract call is sound only for a target that implements `Handler`.
+  The assertion ties the target to the table, and the corpus checks the table's entries against
+  the handler specs.
+- **The memory argument.** The dispatcher requires `SysTable(mem)` at `0xc00`. Its range is
+  `Stable`, and every rely and every `MemPost` keeps `Stable`, so the table still holds at
+  `0xb58`.
+- **What "verified" means.** The dispatcher is VERIFIED for any table. The full syscall result
+  additionally needs every `SysEntry` value to have a verified `implements Handler` spec. The
+  corpus prints the targets still missing.
+
+### 3. A vector with the thread's rely
+Refill runs under `EnvV`: others keep only the stable and boot ranges, and its stores may not reach
+the stack (`StoreOK` with hole 0, 0). The dispatcher writes its stack and relies on the pushed r2
+surviving the call, so a vector spec gets a new line, `rely thread`:
+- the environment step becomes `Env(h1, own, mem)`, whose `Rely` keeps this thread's stack;
+- the store guard becomes `StoreOK` with the whole thread stack as hole, `RealAddr(h1 + 0x200)`,
+  0x1d00;
+- the postcondition stays `MemPostV`. A new lemma `KeptVEnvT` keeps `KeptV` across `Env`, since
+  `Rely` keeps every `Stable` and `Boot` byte.
+- Calls are then allowed in a vector, which the translator now refuses: with `rely thread` the
+  memory relation across a call is `MemPost`, as for routines.
+
+### 4. The dispatcher's spec
+`specs/syscall.pcvs`, about 40 lines:
+- `routine Syscall @ 0xc00`, with `vector` and `rely thread`;
+- the dispatcher's ranges;
+- `calls table … Handler`;
+- `requires` as `Base`:
+  - HSPRG0 and HSPRG1 as boot sets them;
+  - `SysTable(mem)`, `Image(mem)`, `BootFacts(mem)`;
+  - `own == 0`;
+- `ensures ExitOK(SRR0_0, SRR1_0, SRR0, SRR1)`;
+- loop invariants at `0x9cc`, `0xac8` and `0xbc0`, ported from Lean's `A`:
+  - r13 = HSPRG0;
+  - at `0x9cc`, SRR1[HV] = 0 (SRR1 was loaded as a word from S at `0x998`);
+- a cut point at `0xb1c` with r0 < 0x78.
+
+The panic `0x218` is an exit with no conditions (out of scope, SPEC §1).
+
+### 5. Decisions taken (each follows Lean, or is the only sound choice)
+- **r14–r31 are not preserved by the contract.** G1 and G3 do not need them. What the kernel gets
+  back in registers is a G2 question, which is open.
+- **Each handler `ensures own == 0`:** it releases every lock it takes (Lean's lock-ownership
+  result).
+- **SRR0 and SRR1 may change, under `ExitOK`,** as Lean's `Base` allows at every cut point.
+- **`reads` and `modifies` are explicit lists, grown as handlers are ported.** "Every register"
+  would put several hundred registers into each method header. Growing a list changes the
+  dispatcher's call, which is then re-verified (seconds).
+
+### 6. Steps
+1. **Spec language** (`spec.rs`): `contract` blocks, `implements`, `calls table`, `rely thread`.
+2. **Emitter:**
+   - `Handler.dfy` from a contract;
+   - headers of implementing handlers;
+   - the table call;
+   - the thread rely in vectors;
+   - the translator checks of §1.
+3. **`platform/SysTable.dfy`:** its generator, and the corpus check against hv.bin.
+4. **Restate** GetVersion and 0x5d as `implements Handler`. The corpus must still pass, with 0x5d
+   still failing at `0x6e1c` only.
+5. **Write `specs/syscall.pcvs`** and verify the dispatcher. Any time-out is debugged with tiny
+   probes first.
+6. **New mutants:**
+   - a target missing from `SysEntry` (fails the table assertion);
+   - a handler that clobbers r13 (fails its contract);
+   - a handler that keeps a lock (fails `own == 0`);
+   - a dispatcher spec that assumes more than the contract gives (fails at `0xb5c`).
+7. **SPEC §5.4:** the dispatcher's status, and the list of handlers verified and missing.
+
+After this, porting a handler means writing one spec with `implements Handler`. The 41 handlers that
+Lean proved are the first batch.
+
 ## What `pcv.py` features carry over
 
 All of them: the spec language (minus `slots`, plus slot names in invariants), `frame`, `writes`,
