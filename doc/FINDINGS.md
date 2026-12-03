@@ -91,6 +91,83 @@ history over the other handlers: e.g. 0x3c keeps a decrypted key at h1 + 0x1ea8.
 below 0x2d's window; deep crypto frames may reach 0x2a's), and so the severity. Also open: 0x5e's
 gate (`0x25808`-`0x2582c`: r4 = 0 and the header flags at 0x30).
 
+## D9: lockless key-area writes race with their users (key recovery)
+The key area B (r2 + 0x1_62d0 points to it; §5.5 census) is written without a lock by 0x38, 0x4e,
+0x4f, 0x51, 0x54-0x57, 0x59 and 0x5b, while other handlers use it, also without a lock.
+- **Derived keys, verified 2026-12-03.** 0x38 (`0x7a90`) derives keys 0xe0-0xe7 into the 0x80
+  bytes at `*(r2 + 0x1_6630)` (= B + 0xfd80; call `0x7d4c`) and its sub-op 0xf0 clears them with
+  memset (`0x7d6c`), which stores ascending words (`0xad58`-`0xad6c`, no `dcbz` path). HvxKeysAesCbc
+  and its siblings 0x3c-0x3f fetch the key byte by byte from there (`0x5498`, `0x54d4`-`0x54e4`).
+  Neither path takes a lock. So a 0x3c racing a clear encrypts with 0^4j ‖ K[4j..16]; with known
+  data the kernel brute-forces 4 bytes per tear (~2^32 each, last word first), re-deriving the key
+  with 0x38 between tries. The kernel was never meant to learn these keys. G2-class leak.
+- **Import window, partly verified.** 0x4f (`0x62c0`) copies the kernel's 0x4000 bytes into
+  B + 0x4000 (memcpy `0x6354`), decrypts in place (`0x635c`, RC4 then MAC) and clears the area on a
+  bad MAC (`0x637c`). The `bl 0x398` around it set an LPCR bit of the calling thread and do a local
+  `tlbiel`: no exclusion. HvxKeysRsaPrvCrypt 0x3b (`0x51b8`) signs with key ids 0x100-0x10d taken
+  from that area (`0x5244`-`0x527c`) after checking header bits 0x2, 0x80, 0x1 only (no lock, not
+  0x100). So a 0x3b during the window uses the kernel's raw bytes, or a genuine blob decrypted with
+  a kernel-chosen XOR difference (RC4 is a stream cipher). Reported by the analysis, not yet
+  checked by me: that the RSA routine `0x211a8` does not verify its CRT result (then one faulty
+  signature factors the modulus); which ids pass the flag test `0x52b0`.
+- **Reported, not yet checked:** (1) racing 0x4e/0x4f/0x50 to get a validly sealed blob of
+  chosen content (non-atomic test and set of state bit 0x100, `0x62e8`/`0x6388`); (2) the same for
+  the anti-rollback blob B + 0xf800 via 0x55/0x56, and a rollback by 0x56 rewriting the counter
+  and nonce between 0x55's MAC check and its counter check (`0x6b00`, `0x6b3c`); (3) 0x3b's length
+  word re-read by `0x211a8` after the check at `0x52c4` (TOCTOU, store past the kernel buffer);
+  (4) torn reads of kernel-writable key slots by 0x3c-0x3f (memcpy's 4-byte stores), which matter
+  only if those slots hold provisioned secrets.
+
+## D10: HvxEncryptedSweepAddressRange zeroes one PTE past its range
+0x4d (`0x2b5c0`) accepts 64K-aligned start < end in [0x8c00_0000, 0x8e00_0000] (`0x2b5d4`-`0x2b610`)
+and zeroes PTE[57c(start)] through PTE[57c(end)] inclusive (`0x2b6a8`, `ble` at `0x2b6b4`), without
+a chain or state check. So every sweep also zeroes the first PTE after the range, and end =
+0x8e00_0000 zeroes PTE[0xe00], outside the allocator's window: a boot entry (reset code `0x19ac`).
+Verified 2026-12-03. J holds (0 is an invalid PTE). Open: the effect (what uses EA 0x8e00_0000;
+breaking a neighbouring allocation's chain; it also lets 0x49 cross 0xe00, D11).
+
+## D11: HvxEncryptedAllocationReserve does not bound EA + size or PA + size
+0x49 (`0x2b178`) checks the start EA in [0x8c00_0000, 0x8dff_ffff], the PA in [0x40000,
+0x1fff_ffff] and the size ≤ 0x1ff_ffff (`0x2b18c`-`0x2b1e0`), but neither end. With PA near
+0x1fff_0000 and the largest size, it tests and sets bit 0x800 (`0x2b254`, `0x2b2a4`-`0x2b2ac`) in
+halfwords up to 0x3fa bytes past the PPT (0x2000 entries at EA 0x6a_01f6_c000), i.e. in the
+w = 0x6a hashed view of PA 0x1f70000, and writes PTEs whose page field exceeds 0x1fff (PA ≥
+0x2000_0000). Verified 2026-12-03 (the code). A store outside the HV's own cells driven by the
+kernel. Open: what the hashed store does to PA 0x1f70000 (SOFTWARE.md: a raw table there) and
+what PA ≥ 0x2000_0000 reaches. On the EA side the cells checked stop it at PTE[0xe00] (valid at
+boot) unless D10 cleared it first.
+
+**Also from the PTE census (2026-12-03), not yet checked by me:** 0x72 (`0x30710`) writes NIB
+nibbles under lock 0x6a98 instead of 0x6920 (lost updates through the byte read-modify-write
+of `0x29760`); the chain walks of 0x1c (`0x29f30`), 0x1d (`0x2a050`), 0x16's D.hi walk and
+`0x2b0a0` have no index bound, so they rely on every chain ending inside the table, which D10
+can break; `bctrl` at `0x61e8` (0x42) calls loaded code.
+
+## D12: HvxIptvSetSessionKey's RSA output can overrun its frame and the saved LR
+0x6b (`0x30b70`, frame 0x190, no canary) decrypts with RSA key 0x103 or 0x104, at
+`*(r2 + 0x1_6398)` + 0xa18 / + 0xda8 (`0x30ba0`-`0x30bc8`), into a 0x100-byte buffer at r1 + 0x70
+(`0x30c34`; the saved r30, r31, LR are at r1 + 0x178..0x190). The RSA routine (`0xb3f8` → `0x211a8`
+→ `0x20d28`) takes h = key[0] >> 1 from the key itself (`0x211a8`, `0x211b4`), checks only h ≤ 0x20
+(`0x20d58`) and writes 16·h bytes of output (`0x20e2c`, before any failure exit, and `0x20e8c`).
+0x6b checks only that the kernel's length equals 8·key[0] (`0x30bcc`-`0x30bd8`). So key[0] ∈
+[0x22, 0x41] makes the RSA write up to 0x200 bytes from r1 + 0x70: over 0x6b's saved LR and into
+the dispatcher's frame. Every exit of 0x6b, also the RSA-failure one, returns through the saved LR
+(`0x30d10`). With h = 0x20 the key is read over 0x710 bytes (into key 0x104's slot), so the
+attacker who writes key 0x103 chooses p, q, dp, dq, qinv, and likely the output (e.g. dp = dq = 1).
+Verified 2026-12-03 (the code above). Who can set key[0]:
+- **0x51 (`0x6498`), no race:** for ids 0x103-0x108 it copies exactly the slot size (0x390, flags
+  0x290390 at r2 + 0x1_0fc0 + 4·3) from the kernel (`0x6580`-`0x65c0`), including key[0], if header
+  bits 0x2, 0x100, 0x1 are set and `0xb100(8)` ≠ 0 (`0x64f8`). `0xb100(n)` (`0x2afb8`) tests the
+  word r2 + 0x1_6940 + 4n, which image loading fills (`0x2cde8`) and unloading clears
+  (`0x2af6c`-`0x2af80`, `0x2a070`): "a loaded image holds privilege 8", not a check of the caller.
+- **0x4f's import window (D9), a race:** its raw copy puts the kernel's bytes at the same address
+  while header bit 0x100 is clear.
+Open: whether any signed image carries privilege 8 (outside the binary); when bit 0x100 is clear
+on a running system; that the output is chosen (bignum details). The slot size 0x390 = 56·0x10 +
+16 fits h = 0x10 exactly, so the code assumes key[0] = 0x20 and never checks it. Consequence for
+the proofs: 0x6b's RSA call needs key[0] ≤ 0x21 and cannot be proven without an assumption
+about the contents of key 0x103/0x104 that the code does not maintain.
+
 ## Decisions (user)
 - JP and JH stay invariants; D2 and D4 are their known violations.
 - No assumption about image placement is added to exclude D4.

@@ -392,7 +392,7 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   an assumed contract, A11); 0x57, 0x59, 0x5b, 0x6a-0x6c and others (stores
   into the key area at 0x76_01ee_0000 through the pointers boot writes at r2 + 0x1_63c0..0x1_6660,
   §5.5: the census finds most of it written with no lock, an open policy question; the key table
-  is under 0x6668, and 0x6b needs crypto contracts), and 0x4e (zeroes 0x4000 bytes of it); the DVD family 0x2a-0x2e (a contract for the conditional acquire `0x25970`, and the crypto routines
+  is under 0x6668, and 0x6b needs crypto contracts and cannot be proven as is: its RSA output length comes from key[0], FINDINGS D12), and 0x4e (zeroes 0x4000 bytes of it); the DVD family 0x2a-0x2e (a contract for the conditional acquire `0x25970`, and the crypto routines
   they call); 0x20 (writes
   the tables at r2 + 0x1_0130 and 0x1_0330 under the lock `0x62c0`, which the protection map does
   not list); the routine `0x3830` that several handlers call (writes through the boot-fact
