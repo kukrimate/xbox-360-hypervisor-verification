@@ -2,7 +2,9 @@
 # verified last). Each states what the code may change, so that a routine calling it is verified
 # against the statement; the statement is the assumption.
 
-# memcpy 0xa880: memcpy(d = r3, s = r4, n = r5) copies n bytes from s to d and returns d. Its first
+# memcpy 0xa880: memcpy(d = r3, s = r4, n = r5) copies n bytes from s to d and returns d, where n
+# is r5's low word: every use of r5 is a 32-bit compare (cmplw, cmplwi), a 32-bit mask (rlwinm),
+# r4 + r5 - r9 compared by cmplw, or r3 + r5 into r12, which is never read. Its first
 # instruction saves d at r1 - 8 (the caller's red zone), reloaded before each blr. Stores only in
 # [d, d + n) and that doubleword (SPEC §5.3). Assumed for a destination of free memory outside the
 # HV (real address below 2^40: not this thread's stack), as the kernel's buffers are.
@@ -10,7 +12,7 @@ contract Memcpy @ 0xa880
   reads    r1 r3 r4 r5 LR
   modifies r0 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca
   saves    r1 r3 LR
-  requires RangeFree(h1, r3, r5) && r5 < 0x1_0000_0000 && RealAddr(r3) + r5 <= 0x100_0000_0000
+  requires RangeFree(h1, r3, r5 & 0xffff_ffff) && RealAddr(r3) + (r5 & 0xffff_ffff) <= 0x100_0000_0000
   requires r1 - h1 - 0x208 < 0x1cf8
   hole     RealAddr(r1 - 8), 8
 
@@ -19,11 +21,41 @@ contract Memcpy @ 0xa880
 # c = r7, lc = r8, out = r9, lout = r10) hashes the three buffers and writes the first lout (<= 20)
 # bytes of the digest to out. It and its callees use at most 0x400 bytes of this thread's stack
 # below r1 (Lean branch, Hv/Sha.lean). Stores only there and in [out, out + lout) (SPEC §5.3), for
-# out of free memory outside the HV (below real address 2^40).
+# out either of free memory outside the HV (below real address 2^40) or in the caller's frame just
+# above r1 (0x3a's digest at r1 + 0x50): then the hole is the one interval [r1 - 0x400, out + lout),
+# which covers both ranges and the bytes between (a weaker statement than the two ranges).
 contract Sha @ 0xb4d8
   reads    r1 r3 r4 r5 r6 r7 r8 r9 r10 LR
   modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
   saves    r1 LR
-  requires r10 <= 0x14 && RangeFree(h1, r9, r10) && RealAddr(r9) + r10 <= 0x100_0000_0000
+  requires r10 <= 0x14
+  requires (RangeFree(h1, r9, r10) && RealAddr(r9) + r10 <= 0x100_0000_0000) || r9 - r1 <= 0x400 - r10
   requires 0x600 <= r1 - h1 && r1 - h1 <= 0x1f00
-  hole     RealAddr(r1 - 0x400), 0x400
+  hole     RealAddr(r1 - 0x400), if r9 - r1 <= 0x400 - r10 then 0x400 + (r9 - r1) + r10 else 0x400
+
+# AES-128 key schedule 0x4_0002_00f8 (body 0x23e70), called through its far-call stub 0xb388 (li
+# r11,0x16c; b 0x77c: the stub changes r11, r12 and CTR, no stack): aes_key(ctx = r3, key = r4)
+# expands the key into the encryption round keys [ctx, ctx + 0xb0) and the decryption round keys
+# [ctx + 0xb0, ctx + 0x160): stores at ctx + 0x10·i + {0-0xc, 0xb0-0xbc}, i = 0..10 (read
+# 2026-12-03). Saves r14-r19 at r1 - 0x30.. and stwu r1,-0x80(r1): stack [r1 - 0x80, r1); no calls.
+# ctx is free memory below real address 2^40 or in the caller's frame above r1 (as Sha).
+contract AesKey @ 0xb388
+  reads    r1 r3 r4 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires (RangeFree(h1, r3, 0x160) && RealAddr(r3) + 0x160 <= 0x100_0000_0000) || r3 - r1 <= 0x400 - 0x160
+  requires 0x280 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x80), if r3 - r1 <= 0x400 - 0x160 then 0x80 + (r3 - r1) + 0x160 else 0x80
+
+# AES-128 block 0x4_0002_0108 (bodies 0x2402c encrypt, 0x24274 decrypt, chosen by r6 == 0), called
+# through its far-call stub 0xb380 (li r11,0x168; b 0x77c): aes(ctx = r3, in = r4, out = r5, r6)
+# writes one 16-byte block: stores only at out + 0x0-0xc (r5 is never written), and saves r14-r20
+# at r1 - 0x40.. with stwu r1,-0x90(r1): stack [r1 - 0x90, r1); 9 rounds by CTR, no calls (read
+# 2026-12-03). out is free memory below real address 2^40 or in the caller's frame above r1.
+contract AesBlock @ 0xb380
+  reads    r1 r3 r4 r5 r6 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires (RangeFree(h1, r5, 0x10) && RealAddr(r5) + 0x10 <= 0x100_0000_0000) || r5 - r1 <= 0x400 - 0x10
+  requires 0x290 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x90), if r5 - r1 <= 0x400 - 0x10 then 0x90 + (r5 - r1) + 0x10 else 0x90

@@ -37,8 +37,47 @@ lemma SlotStore(h1: bv64, pc: bv64, own: bv16, top: bv64, F: bv64, j: bv64, sz: 
   FrameStore(h1, pc, own, top, F, top - F + j, sz);
 }
 
+// a store allowed with the hole [lo, lo + len) is allowed with any hole [lo2, lo2 + len2) that
+// contains it (an unlifted frame store of an implementer: FrameStore's hole is the frame, FrameIn
+// puts it in the contract's hole)
+lemma StoreOKWiden(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, lo2: bv64, len2: bv64, a: bv64, sz: bv64)
+  requires StoreOK(h1, pc, own, lo, len, a, sz)
+  requires len <= len2 && lo - lo2 <= len2 - len
+  ensures StoreOK(h1, pc, own, lo2, len2, a, sz)
+{
+  reveal StoreOK();
+  forall b: bv64 | b - a < sz
+    ensures StoreT(h1, pc, own, b) && InHole(h1, lo2, len2, b)
+  {
+    assert InHole(h1, lo, len, b);
+    if StackR(h1, b) {
+      AddLt(lo - lo2, b - lo, len2, len);
+      assert b - lo2 == (lo - lo2) + (b - lo);
+    }
+  }
+}
+
 // a lifted routine's frame [RealAddr(top - F), + F) lies in the hole [lo, lo + len) of the contract it
 // implements (A16: the lifted slots lie in the hole)
 predicate FrameIn(top: bv64, F: bv64, lo: bv64, len: bv64) {
   F <= len && RealAddr(top - F) - lo <= len - F
+}
+
+// a sub-range of a free range is free (a loop's step through a kernel buffer)
+lemma RangeSub(h1: bv64, d: bv64, n: bv64, off: bv64, m: bv64)
+  requires ValidH1(h1) && RangeFree(h1, d, n) && n < 0x1_0000_0000 && off <= n && m <= n - off
+  ensures RangeFree(h1, d + off, m)
+{
+  reveal RangeFree();
+  if m != 0 {
+    RangeContig(h1, d, n, d + off);
+    var lo := RealAddr(d); var e := d + off; var lo2 := RealAddr(e);
+    assert lo2 == lo + off;
+    assert A: e >> 63 == (e + m - 1) >> 63;
+    assert B: (e & 0x3ff_ffff_ffff) + m <= 0x400_0000_0000;
+    if RegRaw(lo, n) { assert RegRaw(lo2, m); }
+    else if RegCrypt(lo, n) { assert RegCrypt(lo2, m); }
+    else if RegS(lo, n) { assert RegS(lo2, m); }
+    else { assert RegStack(h1, lo, n); assert RegStack(h1, lo2, m); }
+  }
 }

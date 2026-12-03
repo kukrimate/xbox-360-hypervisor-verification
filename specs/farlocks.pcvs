@@ -191,3 +191,63 @@ routine H0f @ 0xb270
   hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
   hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf60), 4) == 0x29be8; }
   reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, LockWord, OwnedCell, LockBit, OwnNext
+
+# 0x1b (HvxAbandonImageLoad): stub 0xb170 -> far function 0x4_0002a0b0. For r3 < 2, under the
+# paging lock 0x6920, clears the state byte D+0x34 of region descriptor r3 (r2 + 0x1_6680 + 0x38·r3;
+# OwnedCell, doc/SPEC.md §4.3).
+routine H1b @ 0xb170
+  range 0xb170 0xb174
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x2a0b0 0x2a11c
+  implements Handler
+  calls Lock Release
+  stops 0x218
+  jumps 0x7d4 0x2a0b0
+  frame 0x70
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaee0), 4) == 0x2a0b0; }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+
+# 0x6d: stub 0xb2b8 (K = 0x104) -> far function 0x6_00030ea8. AES-128 in counter mode over a kernel
+# page: for a key index r3 < 0x10, a page r4 (KBuf, 0x1000 bytes, r5 == 0x1000) and a 16-byte
+# counter r6 (KBuf): under the lock 0x6668, expands key r3 of the table behind the pointer at
+# r2 + 0x1_6660 (written once at boot, SPEC §5.5; AesKey only reads it) into a context in its frame (AesKey,
+# A11); then encrypts the counter into each of the page's 256 blocks (AesBlock, A11), incrementing
+# the counter (big-endian) in its frame after each, and copies the counter back to the kernel.
+# The context [r1_0 - 0x1a0, r1_0 - 0x40) and the counter [r1_0 - 0x40, r1_0 - 0x30) are buffers.
+routine H6d @ 0xb2b8
+  range 0xb2b8 0xb2bc
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0xa858 0xa870
+  range 0x30ea8 0x31040
+  inline 0xa808 0xa81c 0x30eb0
+  implements Handler
+  calls Lock Release Check204 KBuf AesKey AesBlock
+  stops 0x218
+  jumps 0x7d4 0x30ea8
+  frame 0x1f0
+  buffer -0x1a0 0x160
+  buffer -0x40 0x10
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf84), 4) == 0x30ea8; }
+  hint 0x30fc4 reveal RangeFree();
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, LockWord, OwnedCell, LockBit, OwnNext
+loop 0x30f54   # the counter from the kernel's buffer r28 into the frame: CTR bytes left
+  invariant 1 <= CTR && CTR <= 0x10 && r11 == r28 + 0x10 - CTR && r10 == r1_0 - 0x40 + 0x10 - CTR
+  invariant r28 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r28 & 0x3fff_ffff) + 0x10 <= 0x2000_0000
+loop 0x30fb4   # one block per iteration: r31 blocks left, r29 the next block of the page
+  invariant r1 == r1_0 - 0x1f0 && 1 <= r31 && r31 <= 0x100
+  invariant r29 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r29 & 0x3fff_ffff) + 0x10 * r31 <= 0x2000_0000
+  invariant r28 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r28 & 0x3fff_ffff) + 0x10 <= 0x2000_0000
+  ghost    own == own_0
+loop 0x30fcc   # the counter's increment, from its last byte r8
+  invariant r1 == r1_0 - 0x1f0 && r8 <= 0xf && 1 <= r31 && r31 <= 0x100
+  invariant r29 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r29 & 0x3fff_ffff) + 0x10 * r31 <= 0x2000_0000
+  invariant r28 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r28 & 0x3fff_ffff) + 0x10 <= 0x2000_0000
+  ghost    own == own_0
+loop 0x3101c   # the counter back to the kernel's buffer r28: CTR bytes left
+  invariant r1 == r1_0 - 0x1f0 && 1 <= CTR && CTR <= 0x10 && r11 == r1_0 - 0x40 + 0x10 - CTR && r10 == r28 + 0x10 - CTR
+  invariant r28 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r28 & 0x3fff_ffff) + 0x10 <= 0x2000_0000
+  ghost    own == own_0

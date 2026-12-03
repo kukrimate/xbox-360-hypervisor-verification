@@ -92,7 +92,7 @@ fn run() -> pcode::Res<()> {
             };
             // what a call changes, for the stack analysis: the callee's outputs but those it restores
             let outs = |c: &str| contracts.get(c).map(|k| k.outs.iter().filter(|x| !k.saves.contains(x)).cloned().collect()).unwrap_or_default();
-            let (cfg, slots) = slots::promote(&cfg, frame, lift_slots, &outs);
+            let (cfg, slots) = slots::promote(&cfg, frame, lift_slots, &r.buffers, &outs);
             let (text, contract) = if segments {
                 legacy::gen(&prog, &r, &cfg, &slots, &contracts, &opts)?
             } else {

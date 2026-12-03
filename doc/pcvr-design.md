@@ -683,37 +683,29 @@ function returns to the dispatcher.
   calls keep them (each call asserts that the frame is outside its callee's hole). The analysis
   stays untrusted: every address it decides is asserted.
 
-### 9. Proposal (not agreed yet): callees that write two ranges
-`Kept(h1, lo, len, m0, m)` has one hole, the stack bytes a routine may change. Some assumed
-routines write two separate ranges of the stack: SHA its scratch area `[r1 - 0x400, r1)` and its
-output `[out, out + lout)`, which 0x3a (`0x50d8`) puts in its own frame (r1 + 0x50); RC4 `st` and
-`buf`. One interval covering both would also cover the caller's slots between them (the back
-chain at the frame's bottom is a slot), so the call's `N_Miss` fails although the callee writes
-no slot.
+### 9. Callees that write a buffer in the caller's frame (2026-12-03)
+Some callees write into the caller's frame: SHA writes its digest to 0x3a's frame (r1 + 0x50),
+0x5348 a key to 0x3c-0x3f's (r1 + 0x60). The frame-level checks forbid it: a callee's hole that
+overlaps any of `[r1_0 - F, r1_0)` fails `N_Miss`, although it writes no slot. This is the escaped
+alloca of mem2reg, and its remedy is the textbook one: memory whose address escapes is not
+promoted. The spec names it, as the translator cannot know the extent a callee writes:
+- `buffer K N`: the frame bytes [entry r1 + K, + N) are never lifted;
+- with a buffer, a slot is lifted only if it is loaded somewhere, so what is only stored (the
+  back chain `stdu` writes at the frame's bottom, arguments passed in the frame) stays an ordinary
+  frame store (`FrameStore`, widened to the routine's hole by `StoreOKWiden`, `lib/Lift.dfy`);
+- with a buffer, `N_Out` and `N_Miss` are stated against the span of the lifted slots,
+  `[r1_0 - S, r1_0)` with S the deepest one, instead of the whole frame. The lifting argument
+  needs only the slots untouched, and they lie in the span. `FrameOK` stays on the whole frame.
+The saves sit at the frame's top, so a buffer below them is ordinary stack memory, which a callee
+may write if its hole says so. Routines without a buffer translate as before. A wrong `buffer`
+makes the proof fail, never unsound: a buffer access the analysis would have lifted becomes a
+memory access, and the span check covers the slots that remain.
 
-Proposed: a contract may give a second hole (`hole2 LO, LEN`). At a call the translator emits two
-steps, a havoc of the second range and then the contract with its first hole:
-
-    mem_s := Scratch(h1, lo2, len2, mem);   // ensures MemPost(h1, lo2, len2, mem, mem_s)
-    KeptCall(...lo2, len2...); assert N_Miss(lo2, len2, r1_0);
-    outs, mem' := Callee(..., mem_s);        // as now, with (lo, len)
-
-Sound because the composition of the two `Kept` steps is `Kept` with the union of the holes, and
-every real final memory is reached (take `mem_s` equal to it on the second range). Callers'
-contracts may not mention `mem` (the translator's check), so the callee's precondition does not
-see the intermediate memory. `Scratch` needs its range on this thread's stack to keep J and JR.
-No new lemmas beyond `Scratch`; one more `N_Miss` per such call. The alternative, two-hole
-versions of `Kept` and its lemmas, changes the trusted library more.
-
-A second, independent refinement would let callees write buffers in the caller's frame (0x3a's
-digest; memset and memcpy into the frames of the crypto handlers 0x27, 0x75 and others):
-- do not promote a slot that is only stored, never loaded (the back chain `stdu` writes at the
-  frame's bottom): its store stays an ordinary store to our stack (`StoreOK`, `Kept`);
-- state `N_Out` and `N_Miss` against the span of the promoted slots, `[r1_0 - Fs, r1_0)` with Fs
-  the deepest promoted slot, instead of the whole frame. The lifting argument needs only S
-  untouched, and S lies in the span. `FrameOK` stays on the whole frame.
-The saves sit at the frame's top, so buffers below them become ordinary stack memory, which a
-callee may write if its hole says so. Still one interval, so the cost stays that of today's form.
+A callee that writes its stack below r1 and a buffer above it (SHA: `[r1 - 0x400, r1)` and
+`[out, out + lout)`) states one hole covering both and the bytes between (a weaker statement than
+the two ranges, so sound to assume); the caller's slots lie above the buffer, outside it. A
+contract with two separate holes (a havoc of the second range before the call) is not needed so
+far.
 
 ## What `pcv.py` features carry over
 

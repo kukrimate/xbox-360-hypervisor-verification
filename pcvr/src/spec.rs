@@ -1,7 +1,7 @@
 //! .pcvs spec files: `routine NAME @ ENTRY` blocks with `range LO HI`, `modifies`, `requires`,
 //! `hole LO, LEN`, `frame F`, `writes D, N`, `ensures`, `calls`, `saves`, `reveal`, `hint`,
 //! `carry`, `inline`, `ghost`, `vector`, `rely thread`, `jumps PC T1 T2 ...`, `check PC EXPR`,
-//! `stops PC ...`, `havoc PC ...`, `calls table PC CONTRACT BASE COUNT`, `implements CONTRACT`; `loop ADDR` blocks
+//! `stops PC ...`, `havoc PC ...`, `buffer K N`, `calls table PC CONTRACT BASE COUNT`, `implements CONTRACT`; `loop ADDR` blocks
 //! with `invariant` and `ghost`. `contract NAME` blocks declare a call contract without code
 //! (`reads`, `modifies`, `saves`, `requires`, `hole`, `ensures`, `ghost`); `contract NAME @ ENTRY`
 //! also makes it the assumed routine at ENTRY (A11), called by contract there. Expressions are
@@ -53,6 +53,10 @@ pub struct Routine {
     pub stops: Vec<u64>,
     /// loads whose value is left arbitrary (no frame check): `havoc PC ...`
     pub havoc: Vec<u64>,
+    /// frame buffers whose address escapes to callees: `buffer K N`, the bytes [entry r1 + K,
+    /// + N) (K < 0) are never lifted; with one, store-only slots are not lifted either and the
+    /// frame checks cover only the lifted slots (doc/pcvr-design.md, Syscalls §9)
+    pub buffers: Vec<(i64, u64)>,
     /// table calls: at PC, a call by CONTRACT to a word of the table at BASE (COUNT words); the
     /// words are read from hv.bin by main.rs
     pub table_calls: BTreeMap<u64, TableCall>,
@@ -200,6 +204,15 @@ pub fn parse(path: &str) -> Res<Vec<Routine>> {
                 for w in words(rest) {
                     r.stops.push(hex(&w)?);
                 }
+            }
+            "buffer" => {
+                let w = words(rest);
+                let k = w.first().ok_or("buffer K N")?;
+                let k = match k.strip_prefix('-') {
+                    Some(m) => -(hex(m)? as i64),
+                    None => hex(k)? as i64,
+                };
+                r.buffers.push((k, hex(w.get(1).ok_or("buffer K N")?)?));
             }
             "havoc" => {
                 for w in words(rest) {

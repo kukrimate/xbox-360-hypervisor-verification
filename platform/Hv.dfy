@@ -54,7 +54,10 @@ function OwnNext(pc: bv64, reserve: bv64, r3: bv64, o: bv16): bv16 {
 
 predicate OwnedCell(o: bv16, a: bv64) {
   (o & 0x2000 != 0 && 0x102_0001_6ba0 <= a && a < 0x102_0001_6e50) ||
-  (o & 0x2 != 0 && 0x164_01f1_8678 <= a && a < 0x164_01f1_8680)
+  (o & 0x2 != 0 && 0x164_01f1_8678 <= a && a < 0x164_01f1_8680) ||
+  // the state bytes D+0x34 of the two region descriptors (r2 + 0x1_6680 + 0x38·i), under the
+  // paging lock 0x6920 (SPEC §4.3; their only writer, 0x2a0fc, holds it: doc/SPEC.md §5.4)
+  (o & 0x80 != 0 && (a == 0x102_0001_66b4 || a == 0x102_0001_66ec))
 }
 // inRanges (ownedRanges o) a
 predicate OwnedR(o: bv16, a: bv64) {

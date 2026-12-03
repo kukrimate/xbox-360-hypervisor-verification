@@ -167,3 +167,17 @@ routine H05 @ 0x31b0
   frame 0x60
   hint 0x3248 reveal RangeFree();
   reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR
+
+# 0x3a: for r4 <= 0x14 (and the flags at 0x30), hashes the key area (through the pointer at
+# r2 + 0x1_63c0, written once at boot, SPEC §5.5: SHA only reads it) into a 20-byte digest in its own frame
+# (r1 + 0x50) by SHA (A11), and copies the first r4 bytes to the kernel's buffer r3 (checked by
+# KBuf) by memcpy (A11). The word at r2 + 0x1_0000 saved at r1 + 0x64 is checked at the end (0x204).
+# The digest is a `buffer`: never lifted, so SHA's hole may cover it.
+routine H3a @ 0x50d8
+  range 0x50d8 0x51b0
+  implements Handler
+  calls Check204 Sha KBuf Memcpy
+  frame 0x80
+  buffer -0x30 0x14
+  hint 0x517c reveal RangeFree();
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR

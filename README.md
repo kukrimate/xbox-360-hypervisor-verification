@@ -59,14 +59,16 @@ cargo build --release --manifest-path pcvr/Cargo.toml   # the translator
 pcvr/target/release/pcvr -o out specs/lock.pcvs specs/release.pcvs specs/far.pcvs   # writes out/*.dfy
 ./run.sh out/Far.dfy                                     # verify one routine
 tests/corpus.py                                          # everything, with the translator's tests
-tests/mutants.py                                         # the mutation tests (about 25 minutes)
+tests/mutants.py                                         # the mutation tests (about 30 minutes)
 ```
 
 `tests/corpus.py` runs the translator's unit tests and its differential test, translates every spec
 in `specs/`, verifies each routine under a deterministic resource cap, and compares the failures with
 `tests/expected.txt` (one expected failure: FINDINGS D5). `tests/mutants.py` applies each mutant of
 `tests/mutants.txt`, a one-line change to a spec, and requires verification to fail at the intended
-check. Both are described in pcvr-design.md.
+check. Both are described in pcvr-design.md. Two aids: `tests/smtdd.py` delta-debugs an SMT query
+that exhausts Z3's resource limit (pcvr-design.md, Measuring), and `tests/census.py` lists the
+stores to HV data at r2 + constant, the evidence for the protection map (SPEC.md §5.5).
 
 ## Reproducing the lifting
 

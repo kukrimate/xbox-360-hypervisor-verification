@@ -29,30 +29,42 @@ fn in_frame(k: i64, n: u64, frame: u64) -> bool {
     -(frame as i64) <= k && k + n as i64 <= 0
 }
 
-/// the known-address accesses (k, n) of the routine
-fn accesses(cfg: &Cfg, inn: &BTreeMap<u64, State>, outs: &dyn Fn(&str) -> Vec<String>) -> BTreeSet<Slot> {
-    let mut acc = BTreeSet::new();
+/// the known-address accesses (k, n) of the routine, and those of them that are loads
+fn accesses(cfg: &Cfg, inn: &BTreeMap<u64, State>, outs: &dyn Fn(&str) -> Vec<String>) -> (BTreeSet<Slot>, BTreeSet<Slot>) {
+    let (mut acc, mut loads) = (BTreeSet::new(), BTreeSet::new());
     for (p, st) in inn {
         stack::walk(&cfg.insns[p].body, st.clone(), outs, &mut |s| match s {
             Seen::Load(x, v) | Seen::Store(x, v) => {
                 if let Some(Val::Lin(true, k)) = v {
-                    acc.insert((k as i64, access(x).0));
+                    let (n, store) = access(x);
+                    acc.insert((k as i64, n));
+                    if !store {
+                        loads.insert((k as i64, n));
+                    }
                 }
                 x.clone()
             }
         });
     }
-    acc
+    (acc, loads)
 }
 
 /// Mark the frame stores (the choice of guarantee lemma) and, when `lift`, promote the slots.
-pub fn promote(cfg: &Cfg, frame: Option<u64>, lift: bool, outs: &dyn Fn(&str) -> Vec<String>) -> (Cfg, Vec<Slot>) {
+/// With `buffers` (frame bytes whose address escapes to callees), a slot is promoted only if it
+/// misses every buffer and is loaded somewhere: what is only stored (the back chain) stays a frame
+/// store, so the lifted slots can lie above the buffers (the frame checks then cover only them).
+pub fn promote(cfg: &Cfg, frame: Option<u64>, lift: bool, buffers: &[Slot], outs: &dyn Fn(&str) -> Vec<String>) -> (Cfg, Vec<Slot>) {
     let Some(frame) = frame else { return (cfg.clone(), vec![]) };
     let inn = stack::analyse(cfg, outs);
-    let known = accesses(cfg, &inn, outs);
+    let (known, loads) = accesses(cfg, &inn, outs);
     let overlap = |a: &Slot, b: &Slot| a.0 < b.0 + b.1 as i64 && b.0 < a.0 + a.1 as i64;
+    let escapes = |s: &Slot| !buffers.is_empty() && (!loads.contains(s) || buffers.iter().any(|b| overlap(s, b)));
     let slots: Vec<Slot> = if lift {
-        known.iter().filter(|s| in_frame(s.0, s.1, frame) && known.iter().all(|t| !overlap(s, t) || t == *s)).copied().collect()
+        known
+            .iter()
+            .filter(|s| in_frame(s.0, s.1, frame) && known.iter().all(|t| !overlap(s, t) || t == *s) && !escapes(s))
+            .copied()
+            .collect()
     } else {
         vec![]
     };

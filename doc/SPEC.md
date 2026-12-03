@@ -80,11 +80,19 @@ Goals, for every reachable state and every thread:
   `specs/assumed.pcvs`; its generated file says ASSUMED), named here, so that every result says
   which contracts it assumes:
   - memcpy `0xa880` (`Memcpy`): stores only in [d, d + n) and the doubleword at r1 - 8 (its first
-    instruction saves d there), for d of free memory below real address 2^40; changes r0, r4-r12,
-    CTR, CR and CA. Called by 0x05 and 0x52;
+    instruction saves d there), for d of free memory below real address 2^40; n is r5's low word
+    (every use of r5 in the code is 32-bit, read 2026-12-03); changes r0, r4-r12, CTR, CR and CA.
+    Called by 0x05, 0x3a and 0x52;
   - SHA-1 `0x4_0002_2db8` through its stub `0xb4d8` (`Sha`): stores only in [out, out + lout)
-    (lout <= 20, out of free memory below real address 2^40) and in the 0x400 bytes of this
-    thread's stack below r1; changes r0, r3-r12, CTR, CR, CA and SO. Called by 0x6e.
+    (lout <= 20) and in the 0x400 bytes of this thread's stack below r1, for out of free memory
+    below real address 2^40 or in the caller's frame within 0x400 bytes above r1 (then stated as
+    the one interval [r1 - 0x400, out + lout)); changes r0, r3-r12, CTR, CR, CA and SO. Called by
+    0x3a and 0x6e;
+  - the AES-128 key schedule `0x4_0002_00f8` through its stub `0xb388` (`AesKey`): stores only in
+    [ctx, ctx + 0x160) and the 0x80 bytes of stack below r1; the AES-128 block `0x4_0002_0108`
+    through `0xb380` (`AesBlock`): stores only in [out, out + 16) and the 0x90 bytes below r1 (both
+    read 2026-12-03: fixed loops, no calls, r14-r20 restored); ctx and out of free memory below
+    2^40 or in the caller's frame above r1 (as SHA). Called by 0x6d.
 - **A12 proof checking** *(user)*: Dafny 4.11.0, its Boogie, and Z3 4.12.1 as that release bundles
   it (`setup.sh` pins the release by its hash). `run.sh` runs Z3 with `smt.case_split=1` and
   `smt.relevancy=1`. Also trusted:
@@ -309,13 +317,16 @@ thread's rely (`Env`):
 dispatcher's state at the handler (r1, r2 and LR as the dispatcher sets them, r13 = HSPRG0, no lock
 held, the boot facts). It must return to `0xb5c` with r1, r13 and LR unchanged, no lock held,
 memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
-- VERIFIED (41 syscalls, 39 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
+- VERIFIED (44 syscalls, 42 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
   `farstubs.pcvs`, `farlocks.pcvs`, with the shared routines of `helpers.pcvs`):
   - 0x00 (HvxGetVersion), 0x03, 0x06, 0x07, 0x0a, 0x0e, 0x31, 0x32, 0x53, 0x58, 0x5a, 0x5c, 0x77:
     no calls;
   - 0x01, 0x09, 0x0d, 0x44: stores to SoC registers, all on the allow-list (§3.4); 0x08 reads one;
   - 0x04, 0x0c (TLB and cache maintenance), 0x0b (zeroes the kernel's page, checked to lie in
     [0x4_0000, 0x2000_0000)), 0x34 (copies 20 bytes into the kernel's buffer, checked likewise);
+  - 0x3a: hashes the key area by SHA (A11) into a digest in its own frame (a `buffer`,
+    doc/pcvr-design.md, Syscalls §9) and copies r4 <= 0x14 bytes of it to the kernel's buffer by
+    memcpy (A11);
   - 0x05: copies a page between two kernel buffers by memcpy (A11), both checked inline as KBuf
     checks them, then invalidates its TLB entries;
   - 0x52 (HvxKeysExGetKey): copies a key into the kernel's buffer by memcpy (A11), its length
@@ -331,23 +342,27 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   - 0x0f: under the lock `0x6920`, reads the PTE of a kernel page and its NIB nibble (the page
     table at RA 0x168_01f5_0000, SOFTWARE.md; the values left arbitrary, `havoc`) and returns them
     combined; its callee 0x29838, which writes into the caller's frame, is inlined;
+  - 0x1b (HvxAbandonImageLoad): under the paging lock `0x6920`, clears the state byte D+0x34 of
+    region descriptor r3 < 2 (an owned cell, §5.5);
+  - 0x6d: AES-128 in counter mode over a kernel page (256 blocks), with the key r3 < 0x10 of the
+    key table, expanded under the lock `0x6668` into a context in its frame (AesKey, AesBlock:
+    A11; the context and the counter are `buffer`s);
   - 0x21: under the lock `0x62c0`, invalidates the TLB entries of a list of pages read through a
     pointer the HV sets at run time (those loads left arbitrary, `havoc`).
 - FAILS: 0x5d (HvxSetProtectedFlag, `0x6dd8`), at the store `0x6e1c` only (FINDINGS.md D5, the
   protected word written before the lock is taken). The rest of the handler verifies, including the
   stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
-- ASSUMED (the dispatcher's result depends on them): the other 78 distinct targets of the table.
+- ASSUMED (the dispatcher's result depends on them): the other 75 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
-  0x3a (SHA writes its digest into the handler's own frame, which a lifted frame does not allow
-  yet: the escape case of doc/pcvr-design.md, Stack slots; proposal in Syscalls §9) and 0x3c-0x3f
-  (0x5348 writes into a buffer in the handler's frame, r1 + 0x60); 0x57, 0x59, 0x5b and others (stores
+  0x3c-0x3f (0x5348 writes a key into a buffer in the handler's frame, which `buffer` now allows,
+  but it and the handlers call the far crypto routines `0xb380`, `0xb388` and `0xb458`, which need
+  assumed contracts, A11); 0x57, 0x59, 0x5b and others (stores
   through pointers the HV sets at run time, e.g. at r2 + 0x1_6628, of which nothing is known
   yet), and 0x4e (zeroes the key area through such a pointer); 0x2f and the DVD family 0x2a-0x2e
   (the cells their lock `0x6e50` protects: they also write r2 + 0x1_000c-0x1_001f); 0x20 (writes
   the tables at r2 + 0x1_0130 and 0x1_0330 under the lock `0x62c0`, which the protection map does
   not list); the routine `0x3830` that several handlers call (writes through the boot-fact
-  pointer, RA 0x164_01f1_8610, under the lock `0x665c`, not listed either); 0x1b (a byte of the
-  table at r2 + 0x1_6680 under the lock `0x6920`); 0x33 (passes the key area to `0x4_0002_0060`);
+  pointer, RA 0x164_01f1_8610, under the lock `0x665c`, not listed either); 0x33 (passes the key area to `0x4_0002_0060`);
   0x1c and 0x4b (write PTEs: they need J's preservation, G2, not proved for any handler yet); SoC
   stores outside the allow-list: 0x25 (RA 0x200_0003_3010/3200, 0x200_0004_3000/3010/3200/7120)
   and 0x26 (RA 0x200_0006_0300, after setting the data-breakpoint SPRs DRSR/DRMR/DCIDR from the
@@ -434,9 +449,9 @@ to `hv.freeStoreT h1` (also this thread's stack), which keeps the other threads'
     0x102_0001_6ba0, 624 bytes); the key vault buffer, through the pointer at RA 0x102_0001_6398,
     cleared by 0x4e (HvxKeysExCreateKeyVault, 0x4000 bytes; 0x54 has the same pattern);
 
-  - stores to HV data that no invariant of §4 names yet, e.g. a region descriptor's state byte
-    (D+0x34, HvxAbandonImageLoad `0x2a0fc`): whether they may be written freely is a G3 question
-    to settle with the descriptor invariants (§4.3);
+  - stores to HV data that no invariant of §4 names yet. A region descriptor's state byte (D+0x34,
+    HvxAbandonImageLoad `0x2a0fc`) is now an owned cell of the paging lock (§5.5); which values it
+    may take is still a G3 question for the descriptor invariants (§4.3);
   - stores through pointers read from image page 1 (e.g. the counters of 0x5b, `0x6dac`): which
     cells they reach needs the RO cells' values from boot (obligation 1);
   - the cost of long pieces (SYM.md E19–E26): much reduced; what remains are handlers that run
@@ -475,3 +490,45 @@ instruction of the thread under analysis (the environment step `Env`, or `EnvV` 
 Every routine preserves the callee-saved registers. Precondition: destination ranges are disjoint from
 the routine's own stack frame and do not wrap. At call sites: each destination lies inside one HV
 object, and copied bytes are attacker data if the source may be.
+
+### 5.5 Protection map (owned cells)
+A store to HV data is allowed only to the cells of a lock the thread holds (`OwnedCell` in
+`platform/Hv.dfy`, the user's protection map of 2026-11-30); everything else is either free memory
+(`FreeStore`, the precise SoC allow-list), this thread's stack, or a lock word at the lock routines'
+stores. New cells are added by one rule (2026-12-03, delegated to Claude): a cell goes to lock L
+only if every writer of it found in the image holds L (the census of stores at r2 + constant,
+`tests/census.py`, then each writer read; the evidence is below), and only the cells some
+verified handler needs; a writer that breaks the discipline is a finding, not a reason to widen the map. Cells whose
+values an invariant of §4 constrains (J, JR, the region pointers D.lo/D.hi) are not added: their
+writers need that invariant's preservation (G2), not only G1.
+
+| Cells (RA) | Lock (bit) | Evidence |
+|---|---|---|
+| 0x102_0001_6ba0-0x6e50 | 0x6e50 (0x2000) | user, 2026-11-30 (the DVD-authentication state) |
+| 0x164_01f1_8678-8680 | 0x62c4 (0x2) | user, 2026-11-30 |
+| 0x102_0001_66b4, 0x102_0001_66ec (bytes) | 0x6920 (0x80) | D+0x34 of the two region descriptors (§4.3 calls them monitor invariants of the paging lock 0x6920; JD/JA do not constrain +0x34); the only writer, `0x2a0fc` (0x1b), holds 0x6920. Added 2026-12-03 for 0x1b. |
+
+Not added, with the reason:
+- r2 + 0x1_0130 and 0x1_0330 (written by 0x20 under 0x62c0): 0x1_0330/0x1_0340 are JR's roots
+  (`RootAddr`), so their writers need J's preservation (G2);
+- the PTE and NIB tables (0x1c, 0x4b): J;
+- r2 + 0x1_000c-0x1_001f (the DVD family): its writers (`0x25138`, `0x25a18`, 0x2e's `0x27c68`)
+  store it with 0x1_6e10/0x1_6e14, already cells of 0x6e50, and do so holding 0x6e50 through the
+  conditional acquire `0x25970` (it returns 1 still holding the lock; `0x25a18` releases it); the
+  one unlocked writer, `0x26828`, has no caller in the image (initialisation). To be added with the
+  DVD family's contracts (the conditional acquire, and memset into owned cells), not before.
+  (An earlier note read `0x25a18`'s release without a matching acquire as a lock imbalance: wrong,
+  every caller takes the lock through `0x25970`.)
+- the key area at 0x76_01ee_0000 (RA 0x176_01ee_0000, 64 KB, returned by `0x270`): the pointers to
+  it at r2 + 0x1_63c0 (+0), 0x1_6398 (+0x4000), 0x1_6628 (+0xf800), 0x1_6630 (+0xfd80) and 0x1_6660
+  (+0xfc00, the key table) are written only by the one-time init `0x3100` (reached from the boot
+  path, `0x1958` on thread 0, through `0x3f88` and `0x309c8`), each with that one value: cells of
+  §4.8, to be added to `Boot`/`BootFacts` with the first handler that stores through them. The
+  key table's slots [+0xfc00, +0xfd00) are written under the lock 0x6668 by 0x6a (a key decrypted
+  under key-encryption key 0x10 + r4), but 0x38 (`0x7d6c`) clears [+0xfd80, +0xfe00) without it.
+  Census so far (2026-12-03): the users of 0x1_6628 (+0xf800) stay in [+0xf800, +0xfc00) (0x400-byte
+  memset/memcpy, offsets 0x18-0x30: `0x68d8`, `0x6968`, `0x6a50`, `0x7698`; `0x27f08`, `0x28a78`,
+  `0x28c40`, `0x2e4c0` not read to the end); the users of 0x1_6660 all hold 0x6668; the ~20
+  functions holding the base 0x1_63c0 itself (e.g. `0x3b10`, which 0x38 calls with a pointer into
+  the table) are not read yet. Until they are, no owned cells in the area, and 0x6a-0x6c stay
+  assumed.

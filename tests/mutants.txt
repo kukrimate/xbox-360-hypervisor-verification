@@ -254,3 +254,27 @@ spec: farlocks.pcvs
 old: routine H0f @ 0xb270
 new: routine H0f @ 0xb270\n  check 0x29c1c false
 expect: 0x400029c1c~check
+--
+name: vacuity: the far handler 0x1b reaches its store to the descriptor's state byte (an owned cell)
+spec: farlocks.pcvs
+old: routine H1b @ 0xb170
+new: routine H1b @ 0xb170\n  check 0x2a0fc false
+expect: 0x40002a0fc~check
+--
+name: vacuity: 0x3a copies the digest to the kernel (returns from memcpy)
+spec: handlers.pcvs
+old: routine H3a @ 0x50d8
+new: routine H3a @ 0x50d8\n  check 0x5180 false
+expect: 0x5180~check
+--
+name: frame buffer: without `buffer`, the digest is lifted and SHA's hole overlaps the lifted frame
+spec: handlers.pcvs
+old: buffer -0x30 0x14
+new: # (no buffer)
+expect: 0x5164~H3a_Miss
+--
+name: vacuity: the far handler 0x6d encrypts its blocks (returns from AesBlock in the loop)
+spec: farlocks.pcvs
+old: routine H6d @ 0xb2b8
+new: routine H6d @ 0xb2b8\n  check 0x30fc8 false
+expect: 0x600030fc8~check
