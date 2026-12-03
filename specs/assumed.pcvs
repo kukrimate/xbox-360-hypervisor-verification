@@ -59,3 +59,43 @@ contract AesBlock @ 0xb380
   requires (RangeFree(h1, r5, 0x10) && RealAddr(r5) + 0x10 <= 0x100_0000_0000) || r5 - r1 <= 0x400 - 0x10
   requires 0x290 <= r1 - h1 && r1 - h1 <= 0x1f00
   hole     RealAddr(r1 - 0x90), if r5 - r1 <= 0x400 - 0x10 then 0x90 + (r5 - r1) + 0x10 else 0x90
+
+# 0xb378 (far stub, li r11,0x164; b 0x77c -> far 0x20250): AES-CTR, context r3, input r4, length
+# r5 (whole blocks: (r5 low word) >> 4), output r6, counter r7 (16 bytes, incremented in place).
+# Read 2026-12-03: per block, the block function 0x2402c (frame 0x90, stores only its output
+# r5 = r1 + 0x50 of 0x20250's frame) encrypts the counter, 0x20250 stores 16 bytes at r6 and
+# increments the counter by bytes (stbx at 0x202cc); its frame 0xa0: stack [r1 - 0x130, r1). The
+# output: free memory, or cells of a lock the caller holds (RangeOK); the counter: in the caller's
+# frame (one hole from the stack up through it). Assumed (A11).
+contract AesCtr @ 0xb378
+  reads    r1 r3 r4 r5 r6 r7 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires RangeOK(h1, own, r6, r5 & 0xffff_fff0) && RealAddr(r6) + (r5 & 0xffff_fff0) <= 0x200_0000_0000
+  requires r7 - r1 <= 0x400 - 0x10
+  requires 0x330 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x130), 0x130 + (r7 - r1) + 0x10
+
+# 0xb490 (far stub, li r11,0x1f0; b 0x77c -> far 0x23b58): AES-128-CMAC, data (r3, r4), key r5
+# with length r6 (returns 0 unless r6 == 0x10), the 16-byte MAC to out = r7. Read 2026-12-03: its
+# frame 0x230 holds the key schedule (by 0x200f8, as AesKey), the subkeys and blocks; every store
+# but the last is into it (the byte loops from r1 + 0x1f0 and r1 + 0x1e0 down, 16 each; the
+# padding stbx at 0x23dbc after r29 is reduced to [1, 0x10]); the MAC by memcpy of 16 bytes to r7
+# (0x23e50). Deepest stack: 0x230 + the block function's 0x90 = 0x2c0. out in the caller's frame.
+# Assumed (A11).
+contract CmacAes @ 0xb490
+  reads    r1 r3 r4 r5 r6 r7 r8 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r7 - r1 <= 0x400 - 0x10
+  requires 0x4c0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x2c0), 0x2c0 + (r7 - r1) + 0x10
+
+# 0xb480 (far stub, li r11,0x1e8; b 0x77c -> far 0x23500): a constant-time compare of r5 bytes
+# at r3 and r4, r3 = 0 iff equal. Read 2026-12-03: 12 instructions, loads only, no stack.
+contract CmpCt @ 0xb480
+  reads    r3 r4 r5 LR
+  modifies r3 r5 r6 r7 r11 r12 CTR crall
+  saves    LR
+  hole     0, 0
+

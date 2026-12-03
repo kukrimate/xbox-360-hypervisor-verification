@@ -271,3 +271,56 @@ routine H2f @ 0xb1a0
   hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaef8), 4) == 0x251b8; }
   reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, LockWord, OwnedCell, OwnedRange, RangeOwnedE, LockBit, OwnNext
 
+
+# 0x6a: stub 0xb2c8 (K = 0x10c) -> far function 0x6_000309f8. Decrypts a 16-byte key from the
+# kernel (r5) with AES-CTR under the key-encryption key at key-table entry 0x10 + r4 (r4 < 4) and
+# stores it in key-table entry r3 (r3 < 16), under the key lock 0x6668: an owned cell (SPEC §5.5;
+# the table's pointer at r2 + 0x1_6660 is a boot fact). The key, counter and AES context are
+# buffers in its frame.
+routine H6a @ 0xb2c8
+  range 0xb2c8 0xb2cc
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0xa85c 0xa870
+  range 0x309f8 0x30b6c
+  inline 0xa80c 0xa81c 0x30a00
+  implements Handler
+  calls Lock Release Check204 KBuf AesKey AesCtr
+  stops 0x218
+  jumps 0x7d4 0x309f8
+  frame 0x200
+  buffer -0x1b0 0x160
+  buffer -0x50 0x20
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf8c), 4) == 0x309f8; }
+  hint 0x30ac0 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, LockWord, OwnedCell, OwnedRange, RangeOwnedE, LockBit, OwnNext
+loop 0x30adc   # the encrypted key from the kernel into the frame: CTR bytes left
+  invariant r1 == r1_0 - 0x200 && 1 <= CTR && CTR <= 0x10 && r10 == r1_0 - 0x50 + 0x10 - CTR
+  invariant r3 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r3 & 0x3fff_ffff) + CTR <= 0x2000_0000
+  invariant r30 - 0x76_01ee_fc00 <= 0xf0 && (r30 - 0x76_01ee_fc00) & 0xf == 0
+loop 0x30b0c   # the counter from the kernel into the frame: CTR bytes left
+  invariant r1 == r1_0 - 0x200 && 1 <= CTR && CTR <= 0x10 && r10 == r1_0 - 0x40 + 0x10 - CTR
+  invariant r11 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r11 & 0x3fff_ffff) + CTR <= 0x2000_0000
+  invariant r30 - 0x76_01ee_fc00 <= 0xf0 && (r30 - 0x76_01ee_fc00) & 0xf == 0
+
+# 0x6c: stub 0xb2d8 (K = 0x114) -> far function 0x6_00030d28. Checks a kernel buffer's (r3, r4 <=
+# 0x1000) AES-CMAC under key-table entry 0x10 + r4' against the kernel's 16-byte MAC r5, under the
+# key lock 0x6668 (CmacAes, CmpCt, A11); stores nothing outside its frame. The MAC is a buffer.
+routine H6c @ 0xb2d8
+  range 0xb2d8 0xb2dc
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0xa850 0xa870
+  range 0x30d28 0x30ea4
+  inline 0xa800 0xa81c 0x30d30
+  implements Handler
+  calls Lock Release Check204 KBuf CmacAes CmpCt
+  stops 0x218
+  jumps 0x7d4 0x30d28
+  frame 0xa0
+  buffer -0x50 0x10
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf94), 4) == 0x30d28; }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, LockWord, OwnedCell, LockBit, OwnNext
+

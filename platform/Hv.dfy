@@ -15,7 +15,9 @@ predicate Stable(a: bv64) {
   InR(a, 0x100_0000_08c0, 0x100_0000_08e0) || InR(a, 0x102_0001_5fd0, 0x102_0001_61b0) ||
   InR(a, 0x100_0000_0080, 0x100_0000_0084) || InR(a, 0x100_0000_ae80, 0x100_0000_b0b0)
 }
-predicate Boot(a: bv64) { InR(a, 0x102_0001_62d0, 0x102_0001_62d8) }
+// cells written only at boot (Spec.lean bootMem; SPEC §4.8, §5.5): the pointer at r2 + 0x1_62d0,
+// and the key table's pointer at r2 + 0x1_6660 (written once by 0x309c8 on the boot path)
+predicate Boot(a: bv64) { InR(a, 0x102_0001_62d0, 0x102_0001_62d8) || InR(a, 0x102_0001_6660, 0x102_0001_6668) }
 
 predicate ValidH1(h1: bv64) { h1 & !0xe000 == 0x6a_01f6_0000 }
 
@@ -59,14 +61,17 @@ predicate OwnedCell(o: bv16, a: bv64) {
   // paging lock 0x6920 (SPEC §4.3; their only writer, 0x2a0fc, holds it: doc/SPEC.md §5.4)
   (o & 0x80 != 0 && (a == 0x102_0001_66b4 || a == 0x102_0001_66ec)) ||
   // the DVD state at r2 + 0x1_000c-0x1_001f, written with 0x1_6e10/0x1_6e14 under 0x6e50 (SPEC §5.5)
-  (o & 0x2000 != 0 && 0x102_0001_000c <= a && a < 0x102_0001_0020)
+  (o & 0x2000 != 0 && 0x102_0001_000c <= a && a < 0x102_0001_0020) ||
+  // the key table [B + 0xfc00, B + 0xfd40), B = 0x76_01ee_0000, written only under 0x6668 (SPEC §5.5)
+  (o & 0x40 != 0 && 0x176_01ee_fc00 <= a && a < 0x176_01ee_fd40)
 }
 // an interval of owned cells [lo, lo + n), for stores by a callee given the range (`writes`):
 // each byte is an OwnedCell (proved by RangeStoreOwned), so the list may only be smaller than OwnedCell's
 predicate OwnedRange(o: bv16, lo: bv64, n: bv64) {
   (o & 0x2000 != 0 && 0x102_0001_6ba0 <= lo && lo <= 0x102_0001_6e50 && n <= 0x102_0001_6e50 - lo) ||
   (o & 0x2000 != 0 && 0x102_0001_000c <= lo && lo <= 0x102_0001_0020 && n <= 0x102_0001_0020 - lo) ||
-  (o & 0x2 != 0 && 0x164_01f1_8678 <= lo && lo <= 0x164_01f1_8680 && n <= 0x164_01f1_8680 - lo)
+  (o & 0x2 != 0 && 0x164_01f1_8678 <= lo && lo <= 0x164_01f1_8680 && n <= 0x164_01f1_8680 - lo) ||
+  (o & 0x40 != 0 && 0x176_01ee_fc00 <= lo && lo <= 0x176_01ee_fd40 && n <= 0x176_01ee_fd40 - lo)
 }
 // inRanges (ownedRanges o) a
 predicate OwnedR(o: bv16, a: bv64) {
@@ -232,8 +237,11 @@ lemma KeptCall(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, m0: Mem, m1
   ensures Kept(h1, lo, len, m0, m2)
 { reveal Kept(); }
 
-// the boot facts (Spec.lean bootMem): the pointer at RA 0x102_0001_62d0 is 0x64_01f1_8000
-ghost predicate BootFacts(m: Mem) { Load(m, 0x102_0001_62d0, 8) == 0x64_01f1_8000 }
+// the boot facts (Spec.lean bootMem): the pointer at RA 0x102_0001_62d0 is 0x64_01f1_8000; the
+// key table's pointer at RA 0x102_0001_6660 is B + 0xfc00 (0x309d8-0x309e4, B from 0x270)
+ghost predicate BootFacts(m: Mem) {
+  Load(m, 0x102_0001_62d0, 8) == 0x64_01f1_8000 && Load(m, 0x102_0001_6660, 8) == 0x76_01ee_fc00
+}
 lemma BootKept(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem)
   requires Kept(h1, lo, len, m0, m) && BootFacts(m0)
   ensures BootFacts(m)

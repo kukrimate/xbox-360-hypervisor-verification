@@ -92,7 +92,16 @@ Goals, for every reachable state and every thread:
     [ctx, ctx + 0x160) and the 0x80 bytes of stack below r1; the AES-128 block `0x4_0002_0108`
     through `0xb380` (`AesBlock`): stores only in [out, out + 16) and the 0x90 bytes below r1 (both
     read 2026-12-03: fixed loops, no calls, r14-r20 restored); ctx and out of free memory below
-    2^40 or in the caller's frame above r1 (as SHA). Called by 0x6d.
+    2^40 or in the caller's frame above r1 (as SHA). Called by 0x6d, 0x40 and 0x6a;
+  - AES-CTR (far `0x20250`) through `0xb378` (`AesCtr`): stores only in [out, out + 16 * blocks)
+    (blocks = (r5's low word) >> 4), in the 16-byte counter (incremented in place) and in the
+    0x130 bytes below r1 (its frame 0xa0 and the block function `0x2402c`'s 0x90, read
+    2026-12-03); out of free memory or cells of a lock the caller holds (`RangeOK`), the counter
+    in the caller's frame (one interval from the stack up through it). Called by 0x6a;
+  - AES-128-CMAC (far `0x23b58`) through `0xb490` (`CmacAes`): stores only the 16-byte MAC at out
+    and the 0x2c0 bytes below r1 (its frame 0x230 and the block function's 0x90, read 2026-12-03),
+    out in the caller's frame; the constant-time compare (far `0x23500`) through `0xb480`
+    (`CmpCt`): no stores. Called by 0x6c.
 - **A12 proof checking** *(user)*: Dafny 4.11.0, its Boogie, and Z3 4.12.1 as that release bundles
   it (`setup.sh` pins the release by its hash). `run.sh` runs Z3 with `smt.case_split=1` and
   `smt.relevancy=1`. Also trusted:
@@ -234,6 +243,12 @@ OPEN_M(0) = first(M 0); OPEN_M(i) = first(M i) ∨ (OPEN_M(i−1) ∧ ¬last(M(i
 
 ### 4.8 Read-only-after-boot cells
 - Cells written only by boot code, with a single concrete value, are not written at runtime.
+- In `platform/Hv.dfy` (`Boot`, `BootFacts`): RA 0x102_0001_62d0 = 0x64_01f1_8000 (Spec.lean
+  bootMem), and RA 0x102_0001_6660 (r2 + 0x1_6660) = 0x76_01ee_fc00, the key table's pointer:
+  written only by `0x309c8` (B + 0x1_0000 - 0x400, B = 0x76_01ee_0000 from `0x270`) on the boot
+  path (`0x1958`, thread 0, through `0x3100`), read by 0x6a-0x6e (census, §5.5). No verified
+  routine may store to a `Boot` cell. The other key-area pointers (r2 + 0x1_63c0, 0x1_6398,
+  0x1_6628, 0x1_6630) are the same kind, to be added with their first consumer.
 
 ## 5. Obligations
 ### 5.1 Obligations
@@ -317,7 +332,7 @@ thread's rely (`Env`):
 dispatcher's state at the handler (r1, r2 and LR as the dispatcher sets them, r13 = HSPRG0, no lock
 held, the boot facts). It must return to `0xb5c` with r1, r13 and LR unchanged, no lock held,
 memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
-- VERIFIED (46 syscalls, 44 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
+- VERIFIED (48 syscalls, 46 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
   `farstubs.pcvs`, `farlocks.pcvs`, with the shared routines of `helpers.pcvs`):
   - 0x00 (HvxGetVersion), 0x03, 0x06, 0x07, 0x0a, 0x0e, 0x31, 0x32, 0x53, 0x58, 0x5a, 0x5c, 0x77:
     no calls;
@@ -342,6 +357,11 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   - 0x0f: under the lock `0x6920`, reads the PTE of a kernel page and its NIB nibble (the page
     table at RA 0x168_01f5_0000, SOFTWARE.md; the values left arbitrary, `havoc`) and returns them
     combined; its callee 0x29838, which writes into the caller's frame, is inlined;
+  - 0x6c: checks a kernel buffer's AES-CMAC under a key of the key table against the kernel's MAC,
+    under 0x6668 (CmacAes, CmpCt, A11; the MAC in its frame); stores nothing else;
+  - 0x6a: decrypts a 16-byte key from the kernel with AES-CTR (AesKey, AesCtr, A11) under a key
+    of the key table and stores it into key-table entry r3 < 16, under the key lock 0x6668 (owned
+    cells, §5.5; the table's pointer a boot fact, §4.8);
   - 0x40: encrypts one 16-byte block from the kernel's buffer to the kernel's buffer with AES-128
     under a key in the key area (AesKey, AesBlock, A11; the context and block in its frame);
   - 0x2f (HvxDvdAuthClearDiscAuthInfo): under the DVD lock `0x6e50`, clears the DVD state (owned
@@ -356,14 +376,14 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
 - FAILS: 0x5d (HvxSetProtectedFlag, `0x6dd8`), at the store `0x6e1c` only (FINDINGS.md D5, the
   protected word written before the lock is taken). The rest of the handler verifies, including the
   stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
-- ASSUMED (the dispatcher's result depends on them): the other 73 distinct targets of the table.
+- ASSUMED (the dispatcher's result depends on them): the other 71 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
   0x3c-0x3f (0x5348 writes a key into a buffer in the handler's frame, which `buffer` allows; it
   needs a contract, and the handlers call the far crypto routine `0xb458` (0x23060), which needs
   an assumed contract, A11); 0x57, 0x59, 0x5b, 0x6a-0x6c and others (stores
   into the key area at 0x76_01ee_0000 through the pointers boot writes at r2 + 0x1_63c0..0x1_6660,
   §5.5: the census finds most of it written with no lock, an open policy question; the key table
-  is under 0x6668, and 0x6a/0x6b need crypto contracts), and 0x4e (zeroes 0x4000 bytes of it); the DVD family 0x2a-0x2e (a contract for the conditional acquire `0x25970`, and the crypto routines
+  is under 0x6668, and 0x6b needs crypto contracts), and 0x4e (zeroes 0x4000 bytes of it); the DVD family 0x2a-0x2e (a contract for the conditional acquire `0x25970`, and the crypto routines
   they call); 0x20 (writes
   the tables at r2 + 0x1_0130 and 0x1_0330 under the lock `0x62c0`, which the protection map does
   not list); the routine `0x3830` that several handlers call (writes through the boot-fact
@@ -511,6 +531,7 @@ writers need that invariant's preservation (G2), not only G1.
 |---|---|---|
 | 0x102_0001_6ba0-0x6e50 | 0x6e50 (0x2000) | user, 2026-11-30 (the DVD-authentication state) |
 | 0x164_01f1_8678-8680 | 0x62c4 (0x2) | user, 2026-11-30 |
+| 0x176_01ee_fc00-0xfd40 (the key table, B + 0xfc00) | 0x6668 (0x40) | written by 0x6a (AES-CTR output) and 0x6b (`stb` at 0x30ce8), both under 0x6668; the census of every key-area pointer finds no other writer (below). Added 2026-12-03 for 0x6a. |
 | 0x102_0001_000c-0x0020 | 0x6e50 (0x2000) | the DVD state written with 0x1_6e10/0x1_6e14 (already cells of 0x6e50) by `0x25138` and `0x25a18`, under 0x6e50 (taken directly, or kept by the conditional acquire `0x25970`); the one unlocked writer `0x26828` has no caller (initialisation). Added 2026-12-03 for 0x2f. |
 | 0x102_0001_66b4, 0x102_0001_66ec (bytes) | 0x6920 (0x80) | D+0x34 of the two region descriptors (§4.3 calls them monitor invariants of the paging lock 0x6920; JD/JA do not constrain +0x34); the only writer, `0x2a0fc` (0x1b), holds 0x6920. Added 2026-12-03 for 0x1b. |
 
@@ -538,8 +559,8 @@ smaller than the map, never larger.
   at 0x7afc/0x7b20; spot-checked at 0x30cb8-0x30cf8 and 0x6924):
   - the key table [B+0xfc00, B+0xfd40) is written only under 0x6668: 0x6a (AES-CTR output by
     `0xb378` at 0x30b50, 16 bytes at +0x10k, k < 16) and 0x6b (`stb` at 0x30ce8, B+0xfd00 + 0x10k,
-    k < 4). It qualifies as cells of 0x6668; to be added with the first of them verified (both
-    need crypto contracts not yet read: AES-CTR `0xb378`; `0xb3c0`, `0xb3f8`, `0xb498`, `0xb448`);
+    k < 4). It is in `OwnedCell` for 0x6668 (bit 0x40) since 0x6a (2026-12-03); 0x6b
+    needs crypto contracts not yet read (`0xb3c0`, `0xb3f8`, `0xb498`, `0xb448`);
   - everything else written is written with no lock by some syscall: the slots [B+0x18, B+0x4000)
     (0x38: memset/memcpy at 0x7ca0/0x7cb4; 0x33 and 0x30 under 0x6a90/0x6a98), [B+0x4000,
     B+0x8000) (0x4e, 0x4f, 0x51), [B+0xf800, B+0xfc00) (0x54-0x57, 0x59, 0x5b; 0x30 under 0x6a98)

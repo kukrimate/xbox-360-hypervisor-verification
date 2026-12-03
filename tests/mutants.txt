@@ -296,3 +296,27 @@ spec: handlers.pcvs
 old:   buffer -0x1a0 0x160\n  buffer -0x40 0x10\n
 new:   # (no buffers)\n
 expect: 0x5aac~H40_Out
+--
+name: vacuity: 0x6a stores the key into the key table (after AES-CTR)
+spec: farlocks.pcvs
+old: routine H6a @ 0xb2c8
+new: routine H6a @ 0xb2c8\n  check 0x30b54 false
+expect: 0x600030b54~check
+--
+name: 0x6a without the boot fact (the key table's pointer unknown: the entry not provably owned)
+spec: farlocks.pcvs
+old:   hint 0x30ac0 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+new:   # (no boot fact)
+expect: 0x600030ad8~invariant
+--
+name: vacuity: 0x6c accepts a matching MAC
+spec: farlocks.pcvs
+old: routine H6c @ 0xb2d8
+new: routine H6c @ 0xb2d8\n  check 0x30e74 false
+expect: 0x600030e74~check
+--
+name: 0x6c without its MAC buffer (CmacAes writes into the lifted frame)
+spec: farlocks.pcvs
+old:   frame 0xa0\n  buffer -0x50 0x10\n
+new:   frame 0xa0\n  # (no buffer)\n
+expect: 0x600030e3c~H6c_Miss
