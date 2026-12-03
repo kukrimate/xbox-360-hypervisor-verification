@@ -239,11 +239,11 @@ pub fn build(f: &Func<V>, idom: &[usize]) -> Func<SV> {
                 S::Assert(e, w) => S::Assert(r.e(e), w),
                 S::In(e, p, ws) => S::In(r.e(e), p.clone(), ws.clone()),
                 S::NonZero(e, z) => S::NonZero(r.e(e), *z),
-                S::Call { name, ret, params, outs } => {
+                S::Call { name, ret, params, outs, live } => {
                     let ret = r.cur(ret);
                     let params = params.iter().map(|p| r.cur(p)).collect();
                     let outs = outs.iter().map(|o| r.def(o, &mut pushed)).collect();
-                    S::Call { name: name.clone(), ret, params, outs }
+                    S::Call { name: name.clone(), ret, params, outs, live: live.clone() }
                 }
                 S::Env { own, mem, out: o } => {
                     let (own, mem) = (r.cur(own), r.cur(mem));

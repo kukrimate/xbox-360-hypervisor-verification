@@ -257,8 +257,11 @@ OPEN_M(0) = first(M 0); OPEN_M(i) = first(M i) ∨ (OPEN_M(i−1) ∧ ¬last(M(i
   bootMem), and RA 0x102_0001_6660 (r2 + 0x1_6660) = 0x76_01ee_fc00, the key table's pointer:
   written only by `0x309c8` (B + 0x1_0000 - 0x400, B = 0x76_01ee_0000 from `0x270`) on the boot
   path (`0x1958`, thread 0, through `0x3100`), read by 0x6a-0x6e (census, §5.5). No verified
-  routine may store to a `Boot` cell. The other key-area pointers (r2 + 0x1_63c0, 0x1_6398,
-  0x1_6628, 0x1_6630) are the same kind, to be added with their first consumer.
+  routine may store to a `Boot` cell. The key area's pointers at r2 + 0x1_63c0 (= B, RA
+  0x102_0001_63c0) and 0x1_6630 (= B + 0xfd80) are `Boot` cells too, since their first consumer,
+  0x3c's key fetch (0x5438, 0x5498): their only stores are 0x3fc0 and 0x3fe8 in the one-time init
+  `0x3f88` (every `std` to the two offsets in the image). 0x1_6398 and 0x1_6628 are the same kind,
+  to be added with their first consumer.
 
 ## 5. Obligations
 ### 5.1 Obligations
@@ -342,7 +345,7 @@ thread's rely (`Env`):
 dispatcher's state at the handler (r1, r2 and LR as the dispatcher sets them, r13 = HSPRG0, no lock
 held, the boot facts). It must return to `0xb5c` with r1, r13 and LR unchanged, no lock held,
 memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
-- VERIFIED (52 syscalls, 50 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
+- VERIFIED (53 syscalls, 51 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
   `farstubs.pcvs`, `farlocks.pcvs`, with the shared routines of `helpers.pcvs`):
   - 0x00 (HvxGetVersion), 0x03, 0x06, 0x07, 0x0a, 0x0e, 0x31, 0x32, 0x53, 0x58, 0x5a, 0x5c, 0x77:
     no calls;
@@ -392,14 +395,19 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
     from KBuf (a 4 KB-aligned page below 0x2000_0000), draws its ID with RC4 (`Rc4`, A11) and
     builds the 32 SLB entries in its frame before copying them; its privilege test `Priv`
     (`0xb100`) is verified through the far-call stub.
+  - 0x3c (HvxKeysHmacSha): fetches a key into its frame (0x5348, inlined: a key of the key area by
+    id, through its boot-fact pointers, §4.8, or for id 0 the kernel's 16 bytes encrypted in place
+    by AesKey and AesBlock, A11), then HMAC-SHA-1 (`HmacSha`, A11) over up to three kernel ranges,
+    the MAC to the kernel's buffer (KBuf) passed on the stack. Uses doc/pcvr-design.md §11 (two
+    holes, live slots) and `stackargs`. The key copies take no lock (FINDINGS D9).
 - FAILS: 0x5d (HvxSetProtectedFlag, `0x6dd8`), at the store `0x6e1c` only (FINDINGS.md D5, the
   protected word written before the lock is taken). The rest of the handler verifies, including the
   stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
-- ASSUMED (the dispatcher's result depends on them): the other 67 distinct targets of the table.
+- ASSUMED (the dispatcher's result depends on them): the other 66 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
-  0x3c-0x3f (0x5348 writes a key into a buffer in the handler's frame, which `buffer` allows; it
-  needs a contract, and the handlers call the far crypto routine `0xb458` (0x23060), which needs
-  an assumed contract, A11); 0x57, 0x59, 0x5b, 0x6a-0x6c and others (stores
+  0x3d-0x3f (the key fetch as 0x3c; DES, 3DES and AES-CBC by far crypto routines that need
+  assumed contracts, A11; 0x3d also translates its buffers by `0x2a18` and toggles an LPCR bit
+  by `0x384` under the paging lock); 0x57, 0x59, 0x5b, 0x6a-0x6c and others (stores
   into the key area at 0x76_01ee_0000 through the pointers boot writes at r2 + 0x1_63c0..0x1_6660,
   §5.5: the census finds most of it written with no lock, an open policy question; the key table
   is under 0x6668, and 0x6b needs crypto contracts and cannot be proven as is: its RSA output length comes from key[0], FINDINGS D12), and 0x4e (zeroes 0x4000 bytes of it); the DVD family 0x2a-0x2e (a contract for the conditional acquire `0x25970`, and the crypto routines

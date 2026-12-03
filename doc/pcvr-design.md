@@ -767,7 +767,7 @@ unmarked store to such a cell fails `StoreOK`. First users: 0x20 and 0x1f (roots
   byte 6 of each entry (bits 15:12 of the doubleword), not the 8-byte load, and the hints state
   the fact at each step (without them the build loop's invariant is not proved).
 
-### 11. Two holes, and lifted slots that are dead (agreed 2026-12-03; not yet built)
+### 11. Two holes, and lifted slots that are dead (agreed and implemented 2026-12-03)
 Blocks 0x3c-0x3f (§9, "Where it stops"). Two textbook pieces:
 - **A second hole** (`hole2 LO LEN`): a contract may write its own stack and one more range, e.g.
   AesBlock's output in the caller's frame. The call keeps memory outside both (`KeptCall` per
@@ -778,6 +778,37 @@ Blocks 0x3c-0x3f (§9, "Where it stops"). Two textbook pieces:
   (a fresh value), so the model stays a refinement whatever the callee wrote there. 0x5348's saved
   r31/LR are dead once it returns, so HmacSha may cover them.
 With both, 0x3c inlines 0x5348 unchanged; `stackargs` (§9) carries HmacSha's stack arguments.
+
+**As built.** First user: 0x3c (`H3c`), which verifies with 0x5348 inlined unchanged.
+- **Two holes:** `hole2 LO, LEN` is allowed on assumed contracts only (an implementer would need a
+  two-hole `Kept` step by step). Its postcondition is `MemPost2`: `Kept2` keeps stable and boot cells
+  and the stack outside both holes. At the call `KeptCall2` folds it into the caller's `Kept` (each
+  hole's stack bytes inside the caller's hole) and `KeptStackX2` keeps the stack outside both.
+  AesBlock now says hole = its stack, hole2 = its output when that is in the caller's frame. The
+  one interval of before also covered the bytes between the two, and so 0x3c's key slots.
+- **Liveness:** `bb::slot_liveness` is the textbook backward analysis over the flattened blocks,
+  iterated to a fixpoint. A statement uses a slot if it reads it, including the slots named by
+  hints and invariants and returned values. Each `Call` records the slots live after it. At the
+  call, the emitter asserts `Clear(hole, slot)` for each live slot and each hole; it no longer
+  asserts the old whole-span `N_Miss`. **No havoc is emitted:** a dead slot is not read on any path
+  before it is written again, so a fresh value would change no obligation. The variable's stale
+  value is never observed, and the next write to the slot stores to memory as well.
+- **`stackargs`** (§9) is ported: a contract that reads its stack arguments states `stackargs K N`,
+  its `requires` may read only `Load(mem, RealAddr(r1 + C), W)` inside [K, K + N) (a syntactic
+  check), and the caller asserts the region misses every lifted slot (`N_Args`). First user:
+  HmacSha (its MAC pointer and length at r1 + 0x50, 0x5c).
+- **Reading the stack arguments back:** in a routine calling a `stackargs` contract, each 4- or
+  8-byte frame store also states `StoreLoad` (the value reads back) and `StoreLoadFrame` (a load
+  apart from the store is unchanged, at the `Load` level, triggered on `Load(Store(..))`). Hints
+  carry the facts across each environment step with `StackLoadKept(h1, mem_pre, mem, a, n)`.
+  `mem_pre` is a new hint name, the memory before the last `Env`: it is only a name, so any
+  misuse fails to verify. Byte-level facts (`StoreFacts`, `StackKeepX`) were not enough inside
+  the handler's large VCs, though each step proves alone: the solver does not chain the byte
+  quantifiers through `Load` there. The same lesson as §10's byte-6 invariants.
+- **Boot facts:** 0x3c's key fetch reads through the key-area pointers r2 + 0x1_63c0 (B) and
+  0x1_6630 (B + 0xfd80). They are now `Boot` cells with `BootFacts` values (SPEC §4.8), so the
+  stored-key copy loop's source is shown to lie in the key area or the r2 globals, apart from the
+  stack.
 
 ## What `pcv.py` features carry over
 

@@ -58,7 +58,10 @@ contract AesBlock @ 0xb380
   saves    r1 LR
   requires (RangeFree(h1, r5, 0x10) && RealAddr(r5) + 0x10 <= 0x100_0000_0000) || r5 - r1 <= 0x400 - 0x10
   requires 0x290 <= r1 - h1 && r1 - h1 <= 0x1f00
-  hole     RealAddr(r1 - 0x90), if r5 - r1 <= 0x400 - 0x10 then 0x90 + (r5 - r1) + 0x10 else 0x90
+  # its stack, and its output when that lies in the caller's frame (two holes, doc/pcvr-design.md
+  # §11: the output may sit above the caller's own lifted slots, e.g. a key encrypted in place)
+  hole     RealAddr(r1 - 0x90), 0x90
+  hole2    RealAddr(r5), if r5 - r1 <= 0x400 - 0x10 then 0x10 else 0
 
 # 0xb378 (far stub, li r11,0x164; b 0x77c -> far 0x20250): AES-CTR, context r3, input r4, length
 # r5 (whole blocks: (r5 low word) >> 4), output r6, counter r7 (16 bytes, incremented in place).
@@ -113,3 +116,19 @@ contract Rc4 @ 0xb4a0
   requires r4 <= 0x100 && r3 - r1 <= 0x400 - r4
   requires 0x280 <= r1 - h1 && r1 - h1 <= 0x1f00
   hole     RealAddr(r1 - 0x70), 0x70 + (r3 - r1) + r4
+
+# 0xb458 (far stub, li r11,0x1d4; b 0x77c -> 0x4_00023060): HMAC-SHA-1, key (r3, r4), up to three
+# data ranges (r5, r6), (r7, r8), (r9, r10), the MAC to out = the doubleword at r1 + 0x50 with
+# length len = the word at r1 + 0x5c (the caller's stack arguments, `stackargs`). Read 2026-12-03:
+# 0x23060 keeps the HMAC context in its frame (0x22e98 init, 0x22bd0 update, 0x23010 final); its
+# only stores outside its stack are 0x22cf0's memcpy of min(len, 0x14) bytes (32-bit compare) to
+# out when len != 0. Deepest stack: 0x23060 0x140 + 0x22e98 0x110 + 0x22bd0 0x90 + 0x22738 0x1e0
+# = 0x4c0 (0x20520 and memcpy add none below it). Assumed (A11): the MAC's value is not modelled.
+contract HmacSha @ 0xb458
+  stackargs 0x50 0x10
+  reads    r1 r3 r4 r5 r6 r7 r8 r9 r10 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires Load(mem, RealAddr(r1 + 0x5c), 4) == 0 || (var o := Load(mem, RealAddr(r1 + 0x50), 8); var n := if Load(mem, RealAddr(r1 + 0x5c), 4) < 0x14 then Load(mem, RealAddr(r1 + 0x5c), 4) else 0x14; RangeFree(h1, o, n) && RealAddr(o) + n <= 0x100_0000_0000)
+  requires 0x6c0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x4c0), 0x4c0

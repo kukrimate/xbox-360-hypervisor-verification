@@ -381,8 +381,8 @@ fn map_s(s: &S<SV>, f: &mut dyn FnMut(&E<SV>) -> E<SV>, v: &mut dyn FnMut(&SV) -
         S::Assert(e, w) => S::Assert(f(e), w),
         S::In(e, p, ws) => S::In(f(e), p.clone(), ws.clone()),
         S::NonZero(e, z) => S::NonZero(f(e), *z),
-        S::Call { name, ret, params, outs } => {
-            S::Call { name: name.clone(), ret: v(ret), params: params.iter().map(|p| v(p)).collect(), outs: outs.clone() }
+        S::Call { name, ret, params, outs, live } => {
+            S::Call { name: name.clone(), ret: v(ret), params: params.iter().map(|p| v(p)).collect(), outs: outs.clone(), live: live.clone() }
         }
         S::Env { own, mem, out } => S::Env { own: v(own), mem: v(mem), out: out.clone() },
         S::Hint(t, xs) => S::Hint(t.clone(), xs.iter().map(|(n, x)| (n.clone(), v(x))).collect()),

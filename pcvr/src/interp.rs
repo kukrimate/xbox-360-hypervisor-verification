@@ -396,7 +396,7 @@ impl<X: Clone + Ord + std::fmt::Debug> M<'_, X> {
                 let ok = self.e(e) & mask(*z) != 0;
                 self.trace.push(Ev::Check(format!("nonzero {z}"), ok))
             }
-            S::Call { name, ret, params, outs } => {
+            S::Call { name, ret, params, outs, .. } => {
                 let mut args: Vec<u64> = vec![self.obs(ret)];
                 args.extend(params.iter().map(|p| self.obs(p)));
                 self.trace.push(Ev::Call(name.clone(), args.clone()));

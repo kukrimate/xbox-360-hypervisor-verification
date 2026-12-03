@@ -237,3 +237,38 @@ routine H25 @ 0x27f0
   reveal ExitOK, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, RealAddr, ValidH1
 loop 0x288c   # waiting for the retrain
   invariant r1 == r1_0 - 0x80 && r31 == 0x8000_0200_0004_0000 && r30 == 0x8000_0200_0003_0000
+
+# 0x3c (HvxKeysHmacSha): the key r3 (0x5348, inlined: a key of the key area by id, or for id 0 the
+# kernel's 16 bytes, encrypted in place by AES-128 under a fixed key; AesKey, AesBlock) into its
+# frame, then HMAC-SHA-1 (HmacSha, A11) over up to three kernel ranges, the MAC to the kernel's
+# buffer (KBuf) passed on the stack.
+routine H3c @ 0x5518
+  range 0x5518 0x55d8
+  range 0xa854 0xa870
+  inline 0xa804 0xa81c 0x5520
+  inline 0x5348 0x5510 0x5554
+  implements Handler
+  calls Check204 KBuf AesKey AesBlock HmacSha
+  frame 0x270   # its frame (0xb0) and 0x5348's (0x1c0)
+  buffer -0x50 0x10
+  buffer -0x220 0x160
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR
+  # HmacSha's stack arguments (stackargs): the length (0x55a0) and the MAC pointer (0x55b4) as stored
+  hint 0x55a4 { assert StackR(h1, RealAddr(r1 + 0x5c)) && StackR(h1, RealAddr(r1 + 0x5f)); StackLoadKept(h1, mem_pre, mem, RealAddr(r1 + 0x5c), 4); assert Load(mem, RealAddr(r1 + 0x5c), 4) == r31 & 0xffff_ffff; }
+  hint 0x55a8 { assert StackR(h1, RealAddr(r1 + 0x5c)) && StackR(h1, RealAddr(r1 + 0x5f)); StackLoadKept(h1, mem_pre, mem, RealAddr(r1 + 0x5c), 4); assert Load(mem, RealAddr(r1 + 0x5c), 4) == r31 & 0xffff_ffff; }
+  hint 0x55ac { assert StackR(h1, RealAddr(r1 + 0x5c)) && StackR(h1, RealAddr(r1 + 0x5f)); StackLoadKept(h1, mem_pre, mem, RealAddr(r1 + 0x5c), 4); assert Load(mem, RealAddr(r1 + 0x5c), 4) == r31 & 0xffff_ffff; }
+  hint 0x55b0 { assert StackR(h1, RealAddr(r1 + 0x5c)) && StackR(h1, RealAddr(r1 + 0x5f)); StackLoadKept(h1, mem_pre, mem, RealAddr(r1 + 0x5c), 4); assert Load(mem, RealAddr(r1 + 0x5c), 4) == r31 & 0xffff_ffff; }
+  hint 0x55b4 { assert StackR(h1, RealAddr(r1 + 0x5c)) && StackR(h1, RealAddr(r1 + 0x5f)); StackLoadKept(h1, mem_pre, mem, RealAddr(r1 + 0x5c), 4); assert Load(mem, RealAddr(r1 + 0x5c), 4) == r31 & 0xffff_ffff; }
+  hint 0x55b8 { assert RealAddr(r1 + 0x5c) == RealAddr(r1 + 0x50) + 0xc; assert StackR(h1, RealAddr(r1 + 0x5c)) && StackR(h1, RealAddr(r1 + 0x5f)); StackLoadKept(h1, mem_pre, mem, RealAddr(r1 + 0x5c), 4); assert StackR(h1, RealAddr(r1 + 0x50)) && StackR(h1, RealAddr(r1 + 0x57)); StackLoadKept(h1, mem_pre, mem, RealAddr(r1 + 0x50), 8); assert Load(mem, RealAddr(r1 + 0x5c), 4) == r31 & 0xffff_ffff && Load(mem, RealAddr(r1 + 0x50), 8) == r11; }
+  hint 0x55bc { assert StackR(h1, RealAddr(r1 + 0x5c)) && StackR(h1, RealAddr(r1 + 0x5f)); StackLoadKept(h1, mem_pre, mem, RealAddr(r1 + 0x5c), 4); assert StackR(h1, RealAddr(r1 + 0x50)) && StackR(h1, RealAddr(r1 + 0x57)); StackLoadKept(h1, mem_pre, mem, RealAddr(r1 + 0x50), 8); assert Load(mem, RealAddr(r1 + 0x5c), 4) == r31 & 0xffff_ffff && Load(mem, RealAddr(r1 + 0x50), 8) == r11; }
+  hint 0x55c0 { assert StackR(h1, RealAddr(r1 + 0x5c)) && StackR(h1, RealAddr(r1 + 0x5f)); StackLoadKept(h1, mem_pre, mem, RealAddr(r1 + 0x5c), 4); assert StackR(h1, RealAddr(r1 + 0x50)) && StackR(h1, RealAddr(r1 + 0x57)); StackLoadKept(h1, mem_pre, mem, RealAddr(r1 + 0x50), 8); assert Load(mem, RealAddr(r1 + 0x5c), 4) == r31 & 0xffff_ffff && Load(mem, RealAddr(r1 + 0x50), 8) == r11; }
+  hint 0x55c4 { assert {:split_here} true; assert StackR(h1, RealAddr(r1 + 0x5c)) && StackR(h1, RealAddr(r1 + 0x5f)); StackLoadKept(h1, mem_pre, mem, RealAddr(r1 + 0x5c), 4); assert StackR(h1, RealAddr(r1 + 0x50)) && StackR(h1, RealAddr(r1 + 0x57)); StackLoadKept(h1, mem_pre, mem, RealAddr(r1 + 0x50), 8); assert Load(mem, RealAddr(r1 + 0x5c), 4) == r31 & 0xffff_ffff && Load(mem, RealAddr(r1 + 0x50), 8) == r11; reveal RangeFree(); assert RangeFree(h1, r11, r31 & 0xffff_ffff); }
+loop 0x53c8   # the id 0 key from the kernel into the frame: CTR bytes left
+  invariant r1 == r1_0 - 0x270 && 1 <= CTR && CTR <= 0x10 && r10 == r1_0 - 0x50 + 0x10 - CTR
+  invariant r11 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r11 & 0x3fff_ffff) + CTR <= 0x2000_0000
+  # the key area's pointers (boot facts, SPEC §4.8): the source lies in the key area or the globals
+  hint 0x5438 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); assert Load(mem, RealAddr(r10 + 0x63c0), 8) == 0x76_01ee_0000; }
+  hint 0x5498 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); assert Load(mem, RealAddr(r10 + 0x6630), 8) == 0x76_01ee_fd80; }
+loop 0x54d4   # a stored key into the frame: CTR bytes left
+  invariant r1 == r1_0 - 0x270 && 1 <= CTR && CTR <= 0x10 && r11 == r1_0 - 0x50 + 0x10 - CTR
+  invariant r10 - 0x76_01ee_0000 <= 0x2_0000 - CTR || r10 - 0x2_0001_0000 <= 0x1_0000 - CTR

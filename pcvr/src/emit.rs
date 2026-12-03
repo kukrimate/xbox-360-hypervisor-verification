@@ -128,6 +128,12 @@ struct W<'a> {
     frame: String,
     writes: Option<(String, String)>,
     lifted: bool,
+    /// the input memory of the last Env emitted (`mem_pre` in a hint)
+    mem_pre: String,
+    /// it calls a `stackargs` contract (frame stores then state the value they store)
+    stackargs: bool,
+    /// the lifted slots and their sizes (a callee's hole must miss each one live after the call)
+    slot_n: BTreeMap<i64, u64>,
     /// loads rendered as an arbitrary value (`havoc`), by image offset
     havoc: Vec<u64>,
     /// value-checked stores (`vstore`), by image offset
@@ -210,6 +216,13 @@ impl W<'_> {
                         format!("  KeptStore(h1, 0x{pc:x}, {own}, {hl}, {hn}, mem_0, {}, ra, {n}, {n}, v);", name(mem))
                     },
                     format!("  {} := Store({}, ra, {n}, v);", name(out), name(mem)),
+                    // a routine passing stack arguments (a `stackargs` callee) reads its frame
+                    // stores back in the callee's precondition: the stored value, as a fact
+                    if self.stackargs && *guard == Guard::Frame && (*n == 4 || *n == 8) {
+                        format!("  StoreLoad({m}, ra, {n}, v); StoreLoadFrame({m}, ra, {n}, v);", m = name(mem))
+                    } else {
+                        String::new()
+                    },
                     "}".to_string(),
                 ];
                 for x in l.into_iter().filter(|x| !x.is_empty()) {
@@ -257,7 +270,7 @@ impl W<'_> {
                 let l = format!("assert {} & Mask({z}) != 0;  // step defined", e(self, x));
                 self.line(ind, l)
             }
-            S::Call { name: cn, ret, params, outs } => {
+            S::Call { name: cn, ret, params, outs, live } => {
                 let c = &self.contracts[cn];
                 let m: BTreeMap<&str, String> = c.params.iter().zip(params.iter()).map(|(p, x)| (p.as_str(), name(x))).collect();
                 let h = |t: &str| subst(t, |w| m.get(w).cloned());
@@ -267,10 +280,33 @@ impl W<'_> {
                 let l = vec![
                     "{".to_string(),
                     format!("  var c_lo: bv64 := {}; var c_len: bv64 := {};", h(&c.hole.0), h(&c.hole.1)),
+                    match &c.hole2 {
+                        Some((a, b)) => format!("  var c_lo2: bv64 := {}; var c_len2: bv64 := {};", h(a), h(b)),
+                        None => String::new(),
+                    },
                     format!("  {} := {cn}(h1, {}, {});  // by contract", outs.join(", "), name(ret), args.join(", ")),
-                    format!("  KeptCall(h1, {hl}, {hn}, c_lo, c_len, mem_0, {mem_in}, {mem_out});"),
-                    format!("  KeptStackX(h1, c_lo, c_len, {mem_in}, {mem_out});"),
-                    if self.lifted { format!("  assert {nn}_Miss(c_lo, c_len, r1_0);  // the frame lies outside the callee's hole") } else { String::new() },
+                    if c.hole2.is_some() {
+                        format!("  KeptCall2(h1, {hl}, {hn}, c_lo, c_len, c_lo2, c_len2, mem_0, {mem_in}, {mem_out}); KeptStackX2(h1, c_lo, c_len, c_lo2, c_len2, {mem_in}, {mem_out});")
+                    } else {
+                        format!("  KeptCall(h1, {hl}, {hn}, c_lo, c_len, mem_0, {mem_in}, {mem_out}); KeptStackX(h1, c_lo, c_len, {mem_in}, {mem_out});")
+                    },
+                    // the slots live after the call lie outside the callee's hole (§11: a dead one it
+                    // covers is not read again before it is written)
+                    if self.lifted && !live.is_empty() {
+                        let holes: &[(&str, &str)] = if c.hole2.is_some() { &[("c_lo", "c_len"), ("c_lo2", "c_len2")] } else { &[("c_lo", "c_len")] };
+                        let each: Vec<String> = live
+                            .iter()
+                            .flat_map(|k| holes.iter().map(move |(lo, len)| (k, lo, len)))
+                            .map(|(k, lo, len)| format!("Clear({lo}, {len}, RealAddr(r1_0 {} 0x{:x}), 0x{:x})", if *k < 0 { "-" } else { "+" }, k.unsigned_abs(), self.slot_n[k]))
+                            .collect();
+                        format!("  assert {};  // the live slots lie outside the callee's hole", each.join(" && "))
+                    } else {
+                        String::new()
+                    },
+                    match c.stackargs {
+                        Some((k, sn)) if self.lifted => format!("  assert {nn}_Args({}, 0x{sn:x}, r1_0);  // the stack arguments it reads are not lifted", h(&format!("RealAddr(r1 + 0x{k:x})"))),
+                        _ => String::new(),
+                    },
                     "}".to_string(),
                 ];
                 for x in l.into_iter().filter(|x| !x.is_empty()) {
@@ -278,6 +314,7 @@ impl W<'_> {
                 }
             }
             S::Env { own, mem, out } => {
+                self.mem_pre = name(mem);
                 let l = if self.vector {
                     format!("{} := EnvV({m}); KeptVEnv(mem_0, {m}, {});", name(out), name(out), m = name(mem))
                 } else {
@@ -286,7 +323,10 @@ impl W<'_> {
                 self.line(ind, l)
             }
             S::Hint(t, xs) => {
-                let l = format!("{}  // hint", spec_text(t, xs));
+                // `mem_pre`: the memory before the last environment step (a hint just after it can
+                // carry a fact across it; any other use fails to verify, it is only a name)
+                let t = subst(t, |w| if w == "mem_pre" { Some(self.mem_pre.clone()) } else { None });
+                let l = format!("{}  // hint", spec_text(&t, xs));
                 self.line(ind, l)
             }
             // at a loop header: the loop's invariants (rendered on the while); elsewhere a checked fact,
@@ -480,7 +520,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
             used.extend(c.params.iter().cloned());
             used.extend(c.outs.iter().cloned());
             written.extend(c.outs.iter().cloned());
-            if lifted && c.mentions_mem {
+            if lifted && c.mentions_mem && c.stackargs.is_none() {
                 return Err(format!("{n}: callee {} mentions mem in its contract: not allowed with lifted slots (A13)", c.name));
             }
         }
@@ -600,7 +640,8 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         (k.params.clone(), k.outs.clone())
     };
     let info = Info { entry: cfg.entry, outs: written.clone(), slots: slots.to_vec(), callee_io: &io, hints: &r.hints, loops, names: &names };
-    let flat = bb::flatten(cfg, &info)?;
+    let mut flat = bb::flatten(cfg, &info)?;
+    bb::slot_liveness(&mut flat);
     let flat = ssa::rpo_renumber(&flat);
     let idom = ssa::idoms(&flat);
     ssa::check_reducible(&flat, &idom).map_err(|e| format!("{n}: {e}"))?;
@@ -700,6 +741,9 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         frame: r.frame.clone().unwrap_or_default(),
         writes: r.writes.as_ref().map(|(d, x)| (at_entry(d), at_entry(x))),
         lifted,
+        slot_n: slots.iter().copied().collect(),
+        mem_pre: "mem_0".into(),
+        stackargs: r.calls.iter().any(|c| contracts.get(c).is_some_and(|k| k.stackargs.is_some())),
         havoc: r.havoc.clone(),
         vstores: r.vstores.clone(),
         vector: vmem,
@@ -722,8 +766,16 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         // lifting needs just the slots untouched, and the buffers below them may then be written
         let span = if r.buffers.is_empty() { frame_n } else { slots.iter().map(|a| a.0.unsigned_abs()).max().unwrap_or(frame_n) };
         let fr = format!("RealAddr(r1_0 - 0x{span:x}), 0x{span:x}");
-        l.push(format!("predicate {n}_Out(q: bv64, n: bv64, r1_0: bv64) {{ Apart(q, n, {fr}) }}"));
+        // with `buffer`s, an access inside the span may still miss each slot (a store-only back
+        // chain between an inlined callee's saved registers and ours): the lifting needs only that
+        let out = if r.buffers.is_empty() { format!("Apart(q, n, {fr})") } else { format!("Apart(q, n, {fr}) || {n}_Args(q, n, r1_0)") };
+        l.push(format!("predicate {n}_Out(q: bv64, n: bv64, r1_0: bv64) {{ {out} }}"));
         l.push(format!("predicate {n}_Miss(lo: bv64, len: bv64, r1_0: bv64) {{ Clear(lo, len, {fr}) }}"));
+        // each lifted slot missed: for an access in the span, and for a callee's stack arguments
+        // (`stackargs`), which its `requires` reads in memory, where the lifting keeps every byte
+        // but the slots'
+        let each: Vec<String> = slots.iter().map(|&(k, m)| format!("Apart(q, n, RealAddr(r1_0 {} 0x{:x}), 0x{m:x})", if k < 0 { "-" } else { "+" }, k.unsigned_abs())).collect();
+        l.push(format!("predicate {n}_Args(q: bv64, n: bv64, r1_0: bv64) {{ {} }}", if each.is_empty() { "true".to_string() } else { each.join(" && ") }));
         l.push(String::new());
     }
     let internal: BTreeSet<u64> = cfg.insns.keys().copied().collect();
@@ -744,7 +796,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     // a disjunction of the opaque RangeFree and RangeOwnedE (each revealed where needed)
     let mut rev: Vec<String> = vec![if vmem { "MemPostV" } else { "MemPost" }.into(), "Mask".into(), "RangeOK".into()];
     if lifted {
-        rev.extend([format!("{n}_Out"), format!("{n}_Miss"), "Apart".into(), "Clear".into(), "FrameOK".into()]);
+        rev.extend([format!("{n}_Out"), format!("{n}_Miss"), format!("{n}_Args"), "Apart".into(), "Clear".into(), "FrameOK".into()]);
         if r.implements.is_some() {
             rev.push("FrameIn".into());
         }
@@ -803,7 +855,9 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         outs: written.clone(),
         saves: r.saves.clone(),
         hole: r.hole.clone().unwrap_or(("0".into(), "0".into())),
+        hole2: None,
         mentions_mem,
+        stackargs: None,
     };
     let widths = sizes.iter().map(|(r, &s)| (r.clone(), ops::mask(s))).collect();
     let stats = Stats { blocks: fo.blocks.len(), values: decl.len() + inl.len(), phis: fo.blocks.iter().map(|b| b.phis.len()).sum(), lint, stages, widths };
@@ -993,7 +1047,7 @@ pub fn gen_contract(p: &Program, r: &Routine) -> Res<(String, Contract)> {
         f.insert(x.clone());
     }
     let mut txt: Vec<&str> = r.requires.iter().chain(r.ensures.iter()).chain(r.ghost.iter()).map(|s| s.as_str()).collect();
-    if let Some((a, b)) = &r.hole {
+    for (a, b) in r.hole.iter().chain(r.hole2.iter()) {
         txt.extend([a.as_str(), b.as_str()]);
     }
     for t in &txt {
@@ -1020,7 +1074,12 @@ pub fn gen_contract(p: &Program, r: &Routine) -> Res<(String, Contract)> {
     let at_exit = |e: &str| subst(e, |w| if fset.contains(w) && !wset.contains(w) { Some(format!("{w}_0")) } else { None });
     let hole = r.hole.clone().ok_or(format!("{n}: a contract needs a hole"))?;
     let (hl, hn) = (at_entry(&hole.0), at_entry(&hole.1));
-    let mut posts = vec![format!("MemPost(h1, {hl}, {hn}, mem_0, mem)")];
+    let mut posts = vec![match &r.hole2 {
+        None => format!("MemPost(h1, {hl}, {hn}, mem_0, mem)"),
+        // only an assumed contract: an implementer would need Kept2 step by step
+        Some(_) if r.entry == 0 => return Err(format!("{n}: `hole2` is for assumed contracts (with an entry)")),
+        Some((a, b)) => format!("MemPost2(h1, {hl}, {hn}, {}, {}, mem_0, mem)", at_entry(a), at_entry(b)),
+    }];
     for x in written.iter().filter(|x| sizes[x.as_str()] < 8) {
         posts.push(format!("{x} & !Mask({}) == 0", sizes[x.as_str()]));
     }
@@ -1044,6 +1103,47 @@ pub fn gen_contract(p: &Program, r: &Routine) -> Res<(String, Contract)> {
     }
     l.extend(header(n, true, false, &f, &written, &sizes, None, &reqs, &posts));
     let mentions_mem = txt.iter().any(|e| mentions_mem(e, &r.tables));
-    let c = Contract { name: n.clone(), entry: r.entry, params: f, outs: written, saves: r.saves.clone(), hole, mentions_mem };
+    if let Some(sa) = r.stackargs {
+        stackargs_only(n, r, sa)?;
+    }
+    let c = Contract { name: n.clone(), entry: r.entry, params: f, outs: written, saves: r.saves.clone(), hole, hole2: r.hole2.clone(), mentions_mem, stackargs: r.stackargs };
     Ok((l.join("\n") + "\n", c))
+}
+
+/// `stackargs K N`: the contract mentions `mem` only in its `requires`, each time as
+/// `Load(mem, RealAddr(r1 + C), W)` with [C, C + W) inside [K, K + N) (a syntactic check: the
+/// argument for lifting with such a callee, doc/pcvr-design.md, needs its precondition to read
+/// only those bytes)
+fn stackargs_only(n: &str, r: &crate::spec::Routine, (k, sn): (u64, u64)) -> Result<(), String> {
+    let hole = r.hole.clone().unwrap_or_default();
+    let other = r.ensures.iter().chain(r.ghost.iter()).chain([&hole.0, &hole.1]);
+    for e in other {
+        if idents(e).iter().any(|w| w == "mem") {
+            return Err(format!("{n}: with `stackargs`, only `requires` may mention mem"));
+        }
+    }
+    const PRE: &str = "Load(mem, RealAddr(r1 + ";
+    for e in &r.requires {
+        let mut rest = e.as_str();
+        let mut kept = String::new();
+        while let Some(i) = rest.find(PRE) {
+            kept.push_str(&rest[..i]);
+            let t = &rest[i + PRE.len()..];
+            let bad = || format!("{n}: `{e}`: mem only as {PRE}C), W) with constants C, W");
+            let (c, t) = t.split_once("), ").ok_or_else(bad)?;
+            let (w, t) = t.split_once(')').ok_or_else(bad)?;
+            let c = crate::legacy::parse_num(c.trim()).ok_or_else(bad)?;
+            let w = crate::legacy::parse_num(w.trim()).ok_or_else(bad)?;
+            if !(k <= c && w <= sn && c - k <= sn - w) {
+                return Err(format!("{n}: `{e}` reads [r1 + {c:#x}, + {w}) outside its stackargs [r1 + {k:#x}, + {sn:#x})"));
+            }
+            kept.push_str("0");
+            rest = t;
+        }
+        kept.push_str(rest);
+        if idents(&kept).iter().any(|w| w == "mem") {
+            return Err(format!("{n}: `{e}`: mem only as {PRE}C), W)"));
+        }
+    }
+    Ok(())
 }

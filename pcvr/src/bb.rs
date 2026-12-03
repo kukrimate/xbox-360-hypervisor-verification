@@ -1,7 +1,7 @@
 //! The basic-block IR: the instruction trees of `ir` flattened into blocks of straight-line
 //! statements with one terminator each. Variables are plain here; `ssa` versions them. Memory,
 //! lock ownership and the entry values are explicit variables, so SSA treats them uniformly.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ir::{self, Access, Opk, Stmt as IStmt, Target};
 use crate::pcode::Res;
@@ -54,8 +54,9 @@ pub enum S<X> {
     /// this check, so that other conditions see an atom, not a disjunction)
     In(E<X>, String, Vec<u64>),
     NonZero(E<X>, u64),
-    /// outs := Callee(h1, ret, params..., own, mem) (outs: the callee's outputs, then own, mem)
-    Call { name: String, ret: X, params: Vec<X>, outs: Vec<X> },
+    /// outs := Callee(h1, ret, params..., own, mem) (outs: the callee's outputs, then own, mem);
+    /// `live`: the lifted slots live after the call (`slot_liveness`), the ones its hole must miss
+    Call { name: String, ret: X, params: Vec<X>, outs: Vec<X>, live: Vec<i64> },
     /// one environment step: mem_out := Env(h1, own, mem_in)
     Env { own: X, mem: X, out: X },
     /// a spec line (hint) with its variables
@@ -250,7 +251,7 @@ impl Fl<'_> {
                     let (params, outs) = (self.info.callee_io)(name);
                     let mut o: Vec<V> = outs.into_iter().map(V::Reg).collect();
                     o.extend([V::Own, V::Mem]);
-                    push(self, S::Call { name: name.clone(), ret: V::Reg("LR".into()), params: params.into_iter().map(V::Reg).chain([V::Own, V::Mem]).collect(), outs: o });
+                    push(self, S::Call { name: name.clone(), ret: V::Reg("LR".into()), params: params.into_iter().map(V::Reg).chain([V::Own, V::Mem]).collect(), outs: o, live: vec![] });
                 }
                 IStmt::Member(e, p, ws) => push(self, S::In(conv(e), p.clone(), ws.clone())),
                 IStmt::Noop(i) => push(self, S::Noop(*i)),
@@ -393,4 +394,119 @@ pub fn flatten(cfg: &ir::Cfg, info: &Info) -> Res<Func<V>> {
         }
     }
     Ok(Func { blocks: fl.blocks, ea })
+}
+
+/// the slots an expression reads
+fn e_slots(e: &E<V>, out: &mut BTreeSet<i64>) {
+    match e {
+        E::Var(V::Slot(k)) => {
+            out.insert(*k);
+        }
+        E::Var(_) | E::Const(_) => {}
+        E::Op(_, xs) | E::Fun(_, xs) => xs.iter().for_each(|x| e_slots(x, out)),
+    }
+}
+
+fn v_slot(x: &V, out: &mut BTreeSet<i64>) {
+    if let V::Slot(k) = x {
+        out.insert(*k);
+    }
+}
+
+/// the slots a statement reads and writes (a slot store is `Set` of the slot, its full width)
+fn stmt_slots(s: &S<V>) -> (BTreeSet<i64>, BTreeSet<i64>) {
+    let (mut u, mut d) = (BTreeSet::new(), BTreeSet::new());
+    match s {
+        S::Set(x, e) => {
+            e_slots(e, &mut u);
+            v_slot(x, &mut d);
+        }
+        S::Load { dst, ea, mem, .. } => {
+            e_slots(ea, &mut u);
+            v_slot(mem, &mut u);
+            v_slot(dst, &mut d);
+        }
+        S::Store { ea, v, own, mem, out, .. } => {
+            e_slots(ea, &mut u);
+            e_slots(v, &mut u);
+            [own, mem].iter().for_each(|x| v_slot(x, &mut u));
+            v_slot(out, &mut d);
+        }
+        S::Zero { ea, own, mem, out, .. } => {
+            e_slots(ea, &mut u);
+            [own, mem].iter().for_each(|x| v_slot(x, &mut u));
+            v_slot(out, &mut d);
+        }
+        S::FrameGuard { own, .. } => v_slot(own, &mut u),
+        S::Assert(e, _) | S::In(e, ..) | S::NonZero(e, _) => e_slots(e, &mut u),
+        S::Call { ret, params, outs, .. } => {
+            v_slot(ret, &mut u);
+            params.iter().for_each(|x| v_slot(x, &mut u));
+            outs.iter().for_each(|x| v_slot(x, &mut d));
+        }
+        S::Env { own, mem, out } => {
+            [own, mem].iter().for_each(|x| v_slot(x, &mut u));
+            v_slot(out, &mut d);
+        }
+        // hints and invariants read the slots they name
+        S::Hint(_, xs) | S::Inv(_, xs) => xs.iter().for_each(|(_, x)| v_slot(x, &mut u)),
+        S::Comment(_) | S::Split | S::Noop(_) | S::Unmodelled(_) => {}
+    }
+    (u, d)
+}
+
+/// Liveness of the lifted slots (the textbook backward analysis, iterated to a fixpoint), and at
+/// each call the slots live after it: a callee's hole must miss those (doc/pcvr-design.md §11);
+/// a dead slot it covers is never read again before it is written.
+pub fn slot_liveness(f: &mut Func<V>) {
+    let n = f.blocks.len();
+    let term_uses = |t: &T<V>| {
+        let mut u = BTreeSet::new();
+        match t {
+            T::If(e, ..) => e_slots(e, &mut u),
+            T::Ret(xs) => xs.iter().for_each(|(_, x)| v_slot(x, &mut u)),
+            T::Goto(_) | T::Stop => {}
+        }
+        u
+    };
+    // live-in of a block from its live-out
+    let through = |b: &Block<V>, out: &BTreeSet<i64>| {
+        let mut live = out.clone();
+        live.extend(term_uses(&b.term));
+        for s in b.stmts.iter().rev() {
+            let (u, d) = stmt_slots(s);
+            for k in d {
+                live.remove(&k);
+            }
+            live.extend(u);
+        }
+        live
+    };
+    let mut live_in: Vec<BTreeSet<i64>> = vec![BTreeSet::new(); n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for i in (0..n).rev() {
+            let out: BTreeSet<i64> = f.blocks[i].term.succs().iter().flat_map(|&s| live_in[s].iter().copied()).collect();
+            let inn = through(&f.blocks[i], &out);
+            if inn != live_in[i] {
+                live_in[i] = inn;
+                changed = true;
+            }
+        }
+    }
+    for i in 0..n {
+        let mut live: BTreeSet<i64> = f.blocks[i].term.succs().iter().flat_map(|&s| live_in[s].iter().copied()).collect();
+        live.extend(term_uses(&f.blocks[i].term));
+        for s in f.blocks[i].stmts.iter_mut().rev() {
+            let (u, d) = stmt_slots(s);
+            if let S::Call { live: l, .. } = s {
+                *l = live.iter().copied().collect();
+            }
+            for k in d {
+                live.remove(&k);
+            }
+            live.extend(u);
+        }
+    }
 }

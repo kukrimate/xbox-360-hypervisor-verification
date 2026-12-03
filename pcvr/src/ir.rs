@@ -130,8 +130,13 @@ pub struct Contract {
     pub saves: Vec<String>,
     /// its hole, an expression over the registers at the call
     pub hole: (String, String),
+    /// a second hole (assumed contracts only): the callee keeps memory outside both
+    pub hole2: Option<(String, String)>,
     /// its requires, ensures or ghost mention `mem` (forbidden for callees of lifted routines)
     pub mentions_mem: bool,
+    /// it mentions `mem` only as loads of its stack arguments [r1 + K, + N) (`stackargs`) in its
+    /// `requires`: allowed with lifted slots if each call checks they miss them (`_Args`)
+    pub stackargs: Option<(u64, u64)>,
 }
 
 /// every variable a statement list reads, and every one it writes

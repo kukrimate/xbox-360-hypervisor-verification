@@ -16,8 +16,12 @@ predicate Stable(a: bv64) {
   InR(a, 0x100_0000_0080, 0x100_0000_0084) || InR(a, 0x100_0000_ae80, 0x100_0000_b0b0)
 }
 // cells written only at boot (Spec.lean bootMem; SPEC §4.8, §5.5): the pointer at r2 + 0x1_62d0,
-// and the key table's pointer at r2 + 0x1_6660 (written once by 0x309c8 on the boot path)
-predicate Boot(a: bv64) { InR(a, 0x102_0001_62d0, 0x102_0001_62d8) || InR(a, 0x102_0001_6660, 0x102_0001_6668) }
+// the key table's pointer at r2 + 0x1_6660 (written once by 0x309c8 on the boot path), and the
+// key area's pointers at r2 + 0x1_63c0 and 0x1_6630 (written once by 0x3f88 at 0x3fc0, 0x3fe8)
+predicate Boot(a: bv64) {
+  InR(a, 0x102_0001_62d0, 0x102_0001_62d8) || InR(a, 0x102_0001_6660, 0x102_0001_6668) ||
+  InR(a, 0x102_0001_63c0, 0x102_0001_63c8) || InR(a, 0x102_0001_6630, 0x102_0001_6638)
+}
 
 predicate ValidH1(h1: bv64) { h1 & !0xe000 == 0x6a_01f6_0000 }
 
@@ -321,6 +325,32 @@ lemma StoreFacts(m: Mem, a: bv64, sz: nat, szb: bv64, v: bv64)
   ensures sz == 8 ==> Load(Store(m, a, sz, v), a, 8) == v && Rd8(Store(m, a, sz, v), a + 6) == ((v >> 8) & 0xff) as bv8
 { reveal Store(); }
 
+// a load just after a store of the same size reads the value back
+lemma StoreLoad(m: Mem, a: bv64, sz: nat, v: bv64)
+  requires sz == 4 || sz == 8
+  ensures Load(Store(m, a, sz, v), a, sz) == (if sz == 4 then v & 0xffff_ffff else v)
+{ reveal Store(); }
+// a 4- or 8-byte load apart from a store reads what was there before it
+lemma StoreLoadFrame(m: Mem, a: bv64, sz: nat, v: bv64)
+  requires sz == 4 || sz == 8
+  ensures forall b: bv64, n: nat {:trigger Load(Store(m, a, sz, v), b, n)} ::
+    (n == 4 || n == 8) && b - a >= sz as bv64 && a - b >= n as bv64 ==> Load(Store(m, a, sz, v), b, n) == Load(m, b, n)
+{
+  forall b: bv64, n: nat | (n == 4 || n == 8) && b - a >= sz as bv64 && a - b >= n as bv64
+    ensures Load(Store(m, a, sz, v), b, n) == Load(m, b, n)
+  {
+    StoreFacts(m, a, sz, sz as bv64, v);
+    assert forall i: bv64 :: i < n as bv64 ==> (b + i) - a >= sz as bv64;
+  }
+}
+// a load from this thread's stack is kept by a step that keeps the stack (Env, a call's
+// StackKeepX outside its hole): the caller's stack arguments of a `stackargs` callee
+lemma StackLoadKept(h1: bv64, m: Mem, m': Mem, a: bv64, sz: nat)
+  requires sz == 4 || sz == 8
+  requires StackKeepX(h1, 0, 0, m, m') && StackR(h1, a) && StackR(h1, a + (sz as bv64) - 1)
+  ensures Load(m', a, sz) == Load(m, a, sz)
+{ reveal StackR(); reveal InR(); }
+
 lemma KeptZero(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, m0: Mem, m: Mem, a: bv64, n: bv64)
   requires Kept(h1, lo, len, m0, m)
   requires StoreOK(h1, pc, own, lo, len, a, n)
@@ -363,10 +393,35 @@ lemma KeptCall(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, m0: Mem, m1
   ensures Kept(h1, lo, len, m0, m2)
 { reveal Kept(); }
 
+// ---- a contract with two holes (`hole2`, doc/pcvr-design.md §11): an assumed callee that writes
+// its stack and one more range, e.g. a block cipher's output in its caller's frame ----
+opaque ghost predicate Kept2(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, m0: Mem, m: Mem) {
+  (forall a {:trigger Rd8(m, a)} :: Stable(a) || Boot(a) ==> Rd8(m, a) == Rd8(m0, a)) &&
+  (forall a {:trigger Rd8(m, a)} :: StackR(h1, a) && len <= a - lo && len2 <= a - lo2 ==> Rd8(m, a) == Rd8(m0, a))
+}
+ghost predicate MemPost2(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, m0: Mem, m: Mem) {
+  Kept2(h1, lo, len, lo2, len2, m0, m) && J(m) && JR(m) && JS(m)
+}
+ghost predicate StackKeepX2(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, m: Mem, m': Mem) {
+  forall a {:trigger Rd8(m', a)} :: StackR(h1, a) && len <= a - lo && len2 <= a - lo2 ==> Rd8(m', a) == Rd8(m, a)
+}
+lemma KeptStackX2(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, m: Mem, m': Mem)
+  requires Kept2(h1, lo, len, lo2, len2, m, m') ensures StackKeepX2(h1, lo, len, lo2, len2, m, m')
+{ reveal Kept2(); }
+// a call by a two-hole contract: both holes' stack bytes lie in ours
+lemma KeptCall2(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, lo3: bv64, len3: bv64, m0: Mem, m1: Mem, m2: Mem)
+  requires Kept(h1, lo, len, m0, m1) && Kept2(h1, lo2, len2, lo3, len3, m1, m2)
+  requires forall a: bv64 :: StackR(h1, a) && a - lo2 < len2 ==> a - lo < len
+  requires forall a: bv64 :: StackR(h1, a) && a - lo3 < len3 ==> a - lo < len
+  ensures Kept(h1, lo, len, m0, m2)
+{ reveal Kept(); reveal Kept2(); }
+
 // the boot facts (Spec.lean bootMem): the pointer at RA 0x102_0001_62d0 is 0x64_01f1_8000; the
-// key table's pointer at RA 0x102_0001_6660 is B + 0xfc00 (0x309d8-0x309e4, B from 0x270)
+// key table's pointer at RA 0x102_0001_6660 is B + 0xfc00 (0x309d8-0x309e4, B from 0x270); the key
+// area's at RA 0x102_0001_63c0 is B (0x3fc0) and at RA 0x102_0001_6630 is B + 0xfd80 (0x3fe8)
 ghost predicate BootFacts(m: Mem) {
-  Load(m, 0x102_0001_62d0, 8) == 0x64_01f1_8000 && Load(m, 0x102_0001_6660, 8) == 0x76_01ee_fc00
+  Load(m, 0x102_0001_62d0, 8) == 0x64_01f1_8000 && Load(m, 0x102_0001_6660, 8) == 0x76_01ee_fc00 &&
+  Load(m, 0x102_0001_63c0, 8) == 0x76_01ee_0000 && Load(m, 0x102_0001_6630, 8) == 0x76_01ee_fd80
 }
 lemma BootKept(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem)
   requires Kept(h1, lo, len, m0, m) && BootFacts(m0)
