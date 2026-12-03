@@ -309,7 +309,7 @@ thread's rely (`Env`):
 dispatcher's state at the handler (r1, r2 and LR as the dispatcher sets them, r13 = HSPRG0, no lock
 held, the boot facts). It must return to `0xb5c` with r1, r13 and LR unchanged, no lock held,
 memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
-- VERIFIED (38 syscalls, 36 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
+- VERIFIED (39 syscalls, 37 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
   `farstubs.pcvs`, `farlocks.pcvs`, with the shared routines of `helpers.pcvs`):
   - 0x00 (HvxGetVersion), 0x03, 0x06, 0x07, 0x0a, 0x0e, 0x31, 0x32, 0x53, 0x58, 0x5a, 0x5c, 0x77:
     no calls;
@@ -325,16 +325,22 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
     to the cells it owns (`OwnedCell`) or copy into the kernel's buffer (checked by `0x29d8`):
     0x43, 0x5e, 0x5f, 0x60, 0x66, 0x67, and 0x6e (hashes an entry of a table into the kernel's
     buffer by SHA, A11, under the lock `0x6668`). 0x5f, 0x66 and 0x6e save and restore through the
-    helpers `0xa80c`/`0xa85c` (inlined).
+    helpers `0xa80c`/`0xa85c` (inlined);
+  - 0x21: under the lock `0x62c0`, invalidates the TLB entries of a list of pages read through a
+    pointer the HV sets at run time (those loads left arbitrary, `havoc`).
 - FAILS: 0x5d (HvxSetProtectedFlag, `0x6dd8`), at the store `0x6e1c` only (FINDINGS.md D5, the
   protected word written before the lock is taken). The rest of the handler verifies, including the
   stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
-- ASSUMED (the dispatcher's result depends on them): the other 81 distinct targets of the table.
+- ASSUMED (the dispatcher's result depends on them): the other 80 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
   0x3a (SHA writes its digest into the handler's own frame, which a lifted frame does not allow
   yet: the escape case of doc/pcvr-design.md, Stack slots); 0x57, 0x59, 0x5b and others (stores
   through pointers the HV sets at run time, e.g. at r2 + 0x1_6628, of which nothing is known
-  yet); 0x2f and the DVD family 0x2a-0x2e (the cells their lock `0x6e50` protects). 0x73
+  yet), and 0x4e (zeroes the key area through such a pointer); 0x2f and the DVD family 0x2a-0x2e
+  (the cells their lock `0x6e50` protects: they also write r2 + 0x1_000c-0x1_001f); 0x20 (writes
+  the tables at r2 + 0x1_0130 and 0x1_0330 under the lock `0x62c0`, which the protection map does
+  not list); the routine `0x3830` that several handlers call (writes through the boot-fact
+  pointer, RA 0x164_01f1_8610, under the lock `0x665c`, not listed either). 0x73
   jumps (`bctr`) to an address it loads from a table whose pointer is at r2 + 0x1_6ad8, set at run
   time: it needs a fact about that table first.
 

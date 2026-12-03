@@ -236,3 +236,9 @@ spec: farlocks.pcvs
 old: routine H6e @ 0xb2c0
 new: routine H6e @ 0xb2c0\n  check 0x310f0 false
 expect: 0x6000310f0~check
+--
+name: vacuity: the far handler 0x21 invalidates TLB entries in its loop (TlbInv returns)
+spec: farlocks.pcvs
+old: routine H21 @ 0xb268
+new: routine H21 @ 0xb268\n  check 0x31f94 false
+expect: 0x600031f94~check

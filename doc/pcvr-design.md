@@ -674,6 +674,38 @@ function returns to the dispatcher.
 - **Registers a callee restores** (`saves`, `ensures x == x_0`) keep their value in the stack
   analysis across the call, so a caller of `Far` (0x69) still knows r1 after it.
 
+### 9. Proposal (not agreed yet): callees that write two ranges
+`Kept(h1, lo, len, m0, m)` has one hole, the stack bytes a routine may change. Some assumed
+routines write two separate ranges of the stack: SHA its scratch area `[r1 - 0x400, r1)` and its
+output `[out, out + lout)`, which 0x3a (`0x50d8`) puts in its own frame (r1 + 0x50); RC4 `st` and
+`buf`. One interval covering both would also cover the caller's slots between them (the back
+chain at the frame's bottom is a slot), so the call's `N_Miss` fails although the callee writes
+no slot.
+
+Proposed: a contract may give a second hole (`hole2 LO, LEN`). At a call the translator emits two
+steps, a havoc of the second range and then the contract with its first hole:
+
+    mem_s := Scratch(h1, lo2, len2, mem);   // ensures MemPost(h1, lo2, len2, mem, mem_s)
+    KeptCall(...lo2, len2...); assert N_Miss(lo2, len2, r1_0);
+    outs, mem' := Callee(..., mem_s);        // as now, with (lo, len)
+
+Sound because the composition of the two `Kept` steps is `Kept` with the union of the holes, and
+every real final memory is reached (take `mem_s` equal to it on the second range). Callers'
+contracts may not mention `mem` (the translator's check), so the callee's precondition does not
+see the intermediate memory. `Scratch` needs its range on this thread's stack to keep J and JR.
+No new lemmas beyond `Scratch`; one more `N_Miss` per such call. The alternative, two-hole
+versions of `Kept` and its lemmas, changes the trusted library more.
+
+A second, independent refinement would let callees write buffers in the caller's frame (0x3a's
+digest; memset and memcpy into the frames of the crypto handlers 0x27, 0x75 and others):
+- do not promote a slot that is only stored, never loaded (the back chain `stdu` writes at the
+  frame's bottom): its store stays an ordinary store to our stack (`StoreOK`, `Kept`);
+- state `N_Out` and `N_Miss` against the span of the promoted slots, `[r1_0 - Fs, r1_0)` with Fs
+  the deepest promoted slot, instead of the whole frame. The lifting argument needs only S
+  untouched, and S lies in the span. `FrameOK` stays on the whole frame.
+The saves sit at the frame's top, so buffers below them become ordinary stack memory, which a
+callee may write if its hole says so. Still one interval, so the cost stays that of today's form.
+
 ## What `pcv.py` features carry over
 
 All of them: the spec language (minus `slots`, plus slot names in invariants), `frame`, `writes`,

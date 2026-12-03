@@ -140,3 +140,28 @@ routine H6e @ 0xb2c0
   hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf88), 4) == 0x31048; }
   hint 0x310ec reveal RangeFree();
   reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+
+# 0x21: stub 0xb268 (K = 0xdc) -> far function 0x6_00031f28. Under the lock 0x62c0, for r3 <= 1:
+# from the entry r3 of the table at r2 + 0x1_0330 (0x5ec), a pointer set at run time, reads a count
+# (1-0x19f) and as many words, and invalidates the TLB entries of each (TlbInv). Loads only: the
+# words read through the run-time pointer are left arbitrary (`havoc`).
+routine H21 @ 0xb268
+  range 0xb268 0xb26c
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0xa854 0xa870
+  range 0x31f28 0x31fb4
+  inline 0xa804 0xa81c 0x31f30
+  inline 0x5ec 0x5fc 0x31f58
+  implements Handler
+  calls Lock Release TlbInv
+  stops 0x218
+  jumps 0x7d4 0x31f28
+  frame 0x80
+  havoc 0x31f70 0x31f84
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf5c), 4) == 0x31f28; }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+loop 0x31f84   # one TlbInv per word, r31 words left
+  invariant r27 == r2_0 + 0x1_62c0
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_62c0))
