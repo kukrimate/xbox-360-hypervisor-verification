@@ -17,11 +17,12 @@ predicate Stable(a: bv64) {
 }
 // cells written only at boot (Spec.lean bootMem; SPEC §4.8, §5.5): the pointer at r2 + 0x1_62d0,
 // the key table's pointer at r2 + 0x1_6660 (written once by 0x309c8 on the boot path), and the
-// key area's pointers at r2 + 0x1_63c0, 0x1_6630 and 0x1_6628 (written once by 0x3f88 at 0x3fc0,
-// 0x3fe8, 0x3fd8)
+// key area's pointers at r2 + 0x1_63c0, 0x1_6630, 0x1_6628 and 0x1_6398 (written once by 0x3f88 at
+// 0x3fc0, 0x3fe8, 0x3fd8, 0x3fc8)
 predicate Boot(a: bv64) {
   InR(a, 0x102_0001_62d0, 0x102_0001_62d8) || InR(a, 0x102_0001_6660, 0x102_0001_6668) ||
-  InR(a, 0x102_0001_63c0, 0x102_0001_63c8) || InR(a, 0x102_0001_6628, 0x102_0001_6638)
+  InR(a, 0x102_0001_63c0, 0x102_0001_63c8) || InR(a, 0x102_0001_6628, 0x102_0001_6638) ||
+  InR(a, 0x102_0001_6398, 0x102_0001_63a0)
 }
 
 predicate ValidH1(h1: bv64) { h1 & !0xe000 == 0x6a_01f6_0000 }
@@ -349,7 +350,7 @@ lemma KeptStoreV(h1: bv64, own: bv16, lo: bv64, len: bv64, m0: Mem, m: Mem, a: b
 
 // read over write, for hints that follow a buffer in memory across its stores
 lemma StoreFacts(m: Mem, a: bv64, sz: nat, szb: bv64, v: bv64)
-  requires (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
+  requires (sz == 1 && szb == 1) || (sz == 2 && szb == 2) || (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
   ensures forall b {:trigger Rd8(Store(m, a, sz, v), b)} :: b - a >= szb ==> Rd8(Store(m, a, sz, v), b) == Rd8(m, b)
   ensures sz == 8 ==> Load(Store(m, a, sz, v), a, 8) == v && Rd8(Store(m, a, sz, v), a + 6) == ((v >> 8) & 0xff) as bv8
 { reveal Store(); }
@@ -359,9 +360,9 @@ lemma StoreLoad(m: Mem, a: bv64, sz: nat, v: bv64)
   requires sz == 4 || sz == 8
   ensures Load(Store(m, a, sz, v), a, sz) == (if sz == 4 then v & 0xffff_ffff else v)
 { reveal Store(); }
-// a 4- or 8-byte load apart from a store reads what was there before it
+// a 4- or 8-byte load apart from a store (of any size) reads what was there before it
 lemma StoreLoadFrame(m: Mem, a: bv64, sz: nat, v: bv64)
-  requires sz == 4 || sz == 8
+  requires sz == 1 || sz == 2 || sz == 4 || sz == 8
   ensures forall b: bv64, n: nat {:trigger Load(Store(m, a, sz, v), b, n)} ::
     (n == 4 || n == 8) && b - a >= sz as bv64 && a - b >= n as bv64 ==> Load(Store(m, a, sz, v), b, n) == Load(m, b, n)
 {
@@ -374,6 +375,47 @@ lemma StoreLoadFrame(m: Mem, a: bv64, sz: nat, v: bv64)
 }
 // a load from this thread's stack is kept by a step that keeps the stack (Env, a call's
 // StackKeepX outside its hole): the caller's stack arguments of a `stackargs` callee
+// an 8-byte stack load outside a callee's hole [lo, lo + len) reads the same after the call
+lemma CallLoadKept(h1: bv64, lo: bv64, len: bv64, m: Mem, m': Mem, a: bv64)
+  requires Kept(h1, lo, len, m, m') && StackR(h1, a) && StackR(h1, a + 7)
+  requires len <= a - lo && a - lo <= 0x1_0000
+  ensures Load(m', a, 8) == Load(m, a, 8)
+{ reveal Kept(); reveal StackR(); reveal InR(); }
+
+// a doubleword at r1 + k of a frame lies in this thread's stack
+lemma FrameR(h1: bv64, r1: bv64, k: bv64)
+  requires ValidH1(h1) && 0x300 <= r1 - h1 && k <= 0xf8 && r1 - h1 <= 0x1ef8 - k
+  ensures StackR(h1, RealAddr(r1 + k)) && StackR(h1, RealAddr(r1 + k) + 7)
+{ }
+
+// the same for a doubleword at r1 + k of the caller's frame, the callee's hole [r1 - d, + len)
+// just below r1: the RealAddr arithmetic done here, once, for the generated VCs (KPage)
+lemma CallLoadKeptF(h1: bv64, r1: bv64, d: bv64, len: bv64, k: bv64, m: Mem, m': Mem)
+  requires ValidH1(h1) && 0x300 <= r1 - h1 && len <= d && d <= 0x100 && k <= 0xf8 && r1 - h1 <= 0x1ef8 - k
+  requires Kept(h1, RealAddr(r1 - d), len, m, m')
+  ensures Load(m', RealAddr(r1 + k), 8) == Load(m, RealAddr(r1 + k), 8)
+  ensures StackR(h1, RealAddr(r1 + k)) && StackR(h1, RealAddr(r1 + k) + 7)
+{
+  assert RealAddr(r1 + k) == RealAddr(r1 - d) + d + k;
+  CallLoadKept(h1, RealAddr(r1 - d), len, m, m', RealAddr(r1 + k));
+}
+
+// the doubleword at a = r1 + k of a frame across an environment step; only the load equality is
+// stated (no StackR facts reach the generated VC), about RealAddr(a). Pass a as the expression
+// r1 + K: a literal argument K is spelled Lit(K) in Boogie, unlike the generated code, and equating
+// the two takes a quantifier round that floods the routine's StackKeepX instances.
+lemma FrameLoadEnv(h1: bv64, r1: bv64, k: bv64, a: bv64, m: Mem, m': Mem)
+  requires ValidH1(h1) && 0x300 <= r1 - h1 && k <= 0xf8 && r1 - h1 <= 0x1ef8 - k && a == r1 + k
+  requires StackKeepX(h1, 0, 0, m, m')
+  ensures Load(m', RealAddr(a), 8) == Load(m, RealAddr(a), 8)
+{ FrameR(h1, r1, k); StackLoadKept(h1, m, m', RealAddr(r1 + k), 8); }
+// the same across a call (the callee's hole [r1 - d, + len) below r1) and the step after it
+lemma CallEnvLoadKept(h1: bv64, r1: bv64, d: bv64, len: bv64, k: bv64, a: bv64, m: Mem, m': Mem, m'': Mem)
+  requires ValidH1(h1) && 0x300 <= r1 - h1 && len <= d && d <= 0x100 && k <= 0xf8 && r1 - h1 <= 0x1ef8 - k
+  requires a == r1 + k && Kept(h1, RealAddr(r1 - d), len, m, m') && StackKeepX(h1, 0, 0, m', m'')
+  ensures Load(m'', RealAddr(a), 8) == Load(m, RealAddr(a), 8)
+{ CallLoadKeptF(h1, r1, d, len, k, m, m'); FrameLoadEnv(h1, r1, k, a, m', m''); }
+
 lemma StackLoadKept(h1: bv64, m: Mem, m': Mem, a: bv64, sz: nat)
   requires sz == 4 || sz == 8
   requires StackKeepX(h1, 0, 0, m, m') && StackR(h1, a) && StackR(h1, a + (sz as bv64) - 1)
@@ -509,11 +551,12 @@ lemma KeptCall2(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, lo3: bv64,
 // the boot facts (Spec.lean bootMem): the pointer at RA 0x102_0001_62d0 is 0x64_01f1_8000; the
 // key table's pointer at RA 0x102_0001_6660 is B + 0xfc00 (0x309d8-0x309e4, B from 0x270); the key
 // area's at RA 0x102_0001_63c0 is B (0x3fc0), at RA 0x102_0001_6630 is B + 0xfd80 (0x3fe8) and at
-// RA 0x102_0001_6628 is B + 0xf800 (0x3fd8: the security settings S, FINDINGS D15)
+// RA 0x102_0001_6628 is B + 0xf800 (0x3fd8: the security settings S, FINDINGS D15) and at RA
+// 0x102_0001_6398 is B + 0x4000 (0x3fc8: the Ex vault V, FINDINGS D13)
 ghost predicate BootFacts(m: Mem) {
   Load(m, 0x102_0001_62d0, 8) == 0x64_01f1_8000 && Load(m, 0x102_0001_6660, 8) == 0x76_01ee_fc00 &&
   Load(m, 0x102_0001_63c0, 8) == 0x76_01ee_0000 && Load(m, 0x102_0001_6630, 8) == 0x76_01ee_fd80 &&
-  Load(m, 0x102_0001_6628, 8) == 0x76_01ee_f800
+  Load(m, 0x102_0001_6628, 8) == 0x76_01ee_f800 && Load(m, 0x102_0001_6398, 8) == 0x76_01ee_4000
 }
 lemma BootKept(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem)
   requires Kept(h1, lo, len, m0, m) && BootFacts(m0)
@@ -576,6 +619,45 @@ predicate RangeOwnedE(own: bv16, d: bv64, n: bv64) {
   d <= 0x100_0000_0000 && n <= 0x100_0000_0000 - d && OwnedRange(own, RealAddr(d), n)
 }
 predicate RangeOK(h1: bv64, own: bv16, d: bv64, n: bv64) { RangeFree(h1, d, n) || RangeOwnedE(own, d, n) }
+// a crypted view of a kernel buffer (0x3280): EA bits 63:40 = 0x80_0003 (HRMOR bypass, selector 3),
+// bits 39:30 the whitening, bits 29:0 the physical address, the n bytes from it below 0x2000_0000
+predicate CView(d: bv64, n: bv64) { d >> 40 == 0x80_0003 && n <= 0x2000_0000 && (d & 0x3fff_ffff) + n <= 0x2000_0000 }
+// every sub-range of a crypted view may be written by an assumed routine
+lemma CViewBuf(h1: bv64, own: bv16, d: bv64, n: bv64, k: bv64, m: bv64)
+  requires CView(d, n) && k <= n && m <= n - k
+  ensures BufOK(h1, own, d + k, m)
+{ reveal RangeFree(); }
+
+// a sub-range of a range an assumed routine may write
+lemma BufSub(h1: bv64, own: bv16, d: bv64, n: bv64, k: bv64, m: bv64)
+  requires BufOK(h1, own, d, n) && n <= 0x1_0000 && k <= n && m <= n - k
+  ensures BufOK(h1, own, d + k, m)
+{ reveal RangeFree(); }
+// the word at a = r1 + k of a frame across an environment step (as FrameLoadEnv)
+lemma FrameLoadEnv4(h1: bv64, r1: bv64, k: bv64, a: bv64, m: Mem, m': Mem)
+  requires ValidH1(h1) && 0x300 <= r1 - h1 && k <= 0xf8 && r1 - h1 <= 0x1ef8 - k && a == r1 + k
+  requires StackKeepX(h1, 0, 0, m, m')
+  ensures Load(m', RealAddr(a), 4) == Load(m, RealAddr(a), 4)
+{ FrameR(h1, r1, k); StackLoadKept(h1, m, m', RealAddr(r1 + k), 4); }
+
+// the raw view (HRMOR bypass, selector 0) of a kernel buffer below 0x2000_0000 may be written by an
+// assumed routine
+// free memory below real address 2^40 is a BufOK range (the handlers' memcpy calls: in their
+// VCs Z3 does not unfold BufOK by itself, 2026-12-03)
+lemma FreeBuf(h1: bv64, own: bv16, d: bv64, n: bv64)
+  requires RangeFree(h1, d, n) && RealAddr(d) + n <= 0x100_0000_0000
+  ensures BufOK(h1, own, d, n)
+{}
+lemma RawBuf(h1: bv64, own: bv16, d: bv64, n: bv64, p: bv64)
+  requires d == 0x8000_0000_0000_0000 | p && p <= 0x2000_0000 && n <= 0x2000_0000 - p
+  ensures BufOK(h1, own, d, n)
+{ reveal RangeFree(); }
+
+// a range an assumed routine (A11) may write: free memory below real address 2^40 (never this
+// thread's stack) or crypted (selector 3, never HV-private: SPEC A3), or cells of a held lock
+predicate BufOK(h1: bv64, own: bv16, d: bv64, n: bv64) {
+  (RangeFree(h1, d, n) && (RealAddr(d) + n <= 0x100_0000_0000 || RealAddr(d) >> 40 == 3)) || RangeOwnedE(own, d, n)
+}
 lemma {:isolate_assertions} RangeStoreOwned(h1: bv64, d: bv64, n: bv64, ea: bv64, sz: bv64, pc: bv64, own: bv16)
   requires ValidH1(h1) && RangeOwnedE(own, d, n) && ea - d < n && sz <= n - (ea - d)
   ensures StoreOK(h1, pc, own, RealAddr(d), n, RealAddr(ea), sz)

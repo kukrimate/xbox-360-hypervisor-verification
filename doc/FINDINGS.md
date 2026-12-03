@@ -192,6 +192,15 @@ then loads the blob sequentially by 0x4f, and 0x6b (no flag test, `0x30b70`) run
 chosen key[0]: a hypervisor compromise from one won race. Timing not measured.
 Reported by the analysis, checked only in part: D9 (3) (0x3b's RSA re-reads key[0] after its check)
 is a real TOCTOU with 0x4f's window, 0x4e's memset and 0x51 as writers.
+Proved 2026-12-03 (Dafny, `specs/exvault.pcvs`, SPEC §5.4): 0x4e, 0x4f and 0x51 store into HV
+memory only at the writes into V named in `tests/expected.txt`; 0x50 stores only into the kernel's
+buffer and its own stack.
+Checked 2026-12-03, no oracle for the blob key (EA 0x20): HMAC-SHA-1 `0xb458` runs under it at 13
+of its 37 call sites. Besides the four blob routines: `0x1bdc` (0xf0 bytes), `0x3d48` (0xef0),
+0x36's `0x49d8` (0x30) and `0x4cc4` (0x10: HMAC(K', a fresh RNG nonce), K' a derived key at its
+r1 + 0x240, so not the kernel's choice) and 0x41's `0x5ed4` (0x220). No site takes a message of a
+blob MAC's length (0x3ff2 for V with 0x0712, 0x3f0 for S) or a kernel-chosen 16 bytes (a blob's RC4
+key is HMAC of its 16-byte MAC), so none forges a MAC or yields a blob's RC4 key.
 
 ## D14: 0x50 puts the plaintext Ex vault into kernel memory (crypted view)
 0x50 makes the kernel's buffer a crypted (selector 3) view with 10 random bits of whitening
@@ -210,7 +219,9 @@ the seal's MAC (`0x3708`) yields a valid blob of chosen content, then D12 at the
 D13, but with no once-per-boot limit: 0x50 can be repeated without bound. Both need only a race of
 the kernel's own two threads against one 0x50 and a guess of 10 bits. The same buffer handling (`0x3280`/`0x3358`)
 serves 0x36, 0x4f, 0x55 and 0x56; it accepts any PA in [0x4_0000, 0x2000_0000), also PAs of hashed
-HV data (reported, not checked: a sealed write-back over them).
+HV data (reported, not checked: a sealed write-back over them). The proofs of 0x3280/0x3358
+(`KPage`, `KPageOut`) take the view as free memory (A3: crypted memory is never secret), so they
+cannot see this; G3/G4 hold, the leak is of confidentiality.
 
 ## D15: the security-settings blob: chosen content sealed (0x55/0x56 race), and replay
 S = B + 0xf800 (0x400 bytes): +0x18 valid, +0x19 update sequence, +0x1c/+0x1e DVD table versions,
@@ -232,6 +243,8 @@ opened by `0x6760`). Verified 2026-12-03:
   0x8000 (perhaps set by the bootloader) is unknown; worst case *(user)*: it is clear, so the
   kernel resets detected and activated at will, sequentially, and 0x56 then seals the reset. Reported, not checked: 0x76 sub-op 4 (`0x28c40`, lock 0x6ae0)
   reads S's versions and detected during a 0x55 window, unauthenticated.
+- Proved 2026-12-03 (Dafny, `specs/settings.pcvs`): 0x55 and 0x56 store into HV memory only at their
+  writes into S named in `tests/expected.txt` (0x55 six, 0x56 three).
 
 ## D16 (suspected): a lockless derived key gives an AES oracle (key 0x47)
 0x38 sub-op 0x47 (`0x3980`, gates F & 2, F & 1 only, reported) writes AES(K, x), K the HV key at
@@ -259,6 +272,30 @@ failure.
 The key vault proper (B + 0x18 .. B + 0x4000, ids < 0x4a) is not affected in this way: every write
 there needs flag 0x4, set only by 0x35 after an RSA-checked reply to a per-boot challenge
 (reported by the analysis of 2026-12-03, not yet checked by me).
+
+## D18 (low): 0x36 with a 16-byte optional buffer reads far past its frame (an HV lockup)
+0x36 (HvxKeysSaveBootLoader, `0x42d8`) takes an optional buffer (r5, r6): r6's low word must be
+nonzero, a multiple of 16 and at most 0x30 (`0x43ac`-`0x43d0`), so 0x10, 0x20 or 0x30; it keeps
+r6 in its parameter home (`0x4304`, `stw r28,0x37c(r1)`). After the four stages verify, it reloads
+it (`0x4d60`), subtracts 0x20 (`0x4dcc`) and HMACs 16 bytes at a time from r1 + 0x2a0 until the
+low word is 0 (`0x4dd8`-`0x4e14`, `cmplwi r31,0`). For r6 = 0x10 the count is 0x10 - 0x20 =
+0xffff_fff0 (low word): about 2^28 HMACs whose input pointer climbs 16 bytes each, out of the frame
+and the thread's 8 KB block into hashed memory of other whitenings, where (memory model) the line
+checksum fails on refill and the CPU locks up. Verified by reading (2026-12-03). Reachable with any
+genuine bootloader chain (the kernel has them). Loads only, so the store proofs cannot see it; no
+write, so a denial of service, not a compromise. Intended: r6 = 0x20 (no loop) or 0x30 (one block).
+
+## D19 (low, impact open): 0x36 sets the base-version word EA 0x10 from an unauthenticated header
+0x36's success path stores the halfwords at +0x2 and +0x4 of the kernel's 0x80-byte outer header
+(copied at `0x4344`, read at `0x4ed0`/`0x4ed4`) to EA 0x10 (`0x4ee4`), and a random word with the
+update sequence byte to EA 0x14 (`0x4edc`), both without a lock. No check covers the outer header:
+the stages start at its +0x7c >= 0x80 (`0x4410`), the HMAC chain takes stage data, the HV key at
+r2 + 0x1_63f0 and the 0x30-byte buffer, and the checksum `0xb4c8` the region at +0x7c. EA 0x10 is
+written by nothing else (census of every access to EA 0x10-0x17); it is read by `0x1cc8` (returned
+with EA 0x2) and by 0x41 (`0x5c8c`: a system update is accepted only if its +0x10 equals EA 0x10;
+`0x5ca4`: its bit 0x8000 compared). So a kernel holding a genuine bootloader chain sets EA 0x10 to
+any value and thereby chooses which updates 0x41 accepts. What 0x41's check protects is not yet
+established. Verified by reading (2026-12-03).
 
 ## Decisions (user)
 - JP and JH stay invariants; D2 and D4 are their known violations.

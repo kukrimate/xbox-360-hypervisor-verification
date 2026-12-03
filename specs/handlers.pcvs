@@ -152,7 +152,7 @@ routine H52 @ 0x65e8
   implements Handler
   calls KBuf Memcpy
   frame 0x80
-  hint 0x66d8 reveal RangeFree();
+  hint 0x66d8 { reveal RangeFree(); FreeBuf(h1, own, r3, r5 & 0xffff_ffff); }
   havoc 0x66e8   # the key's length word, through the key area's pointer (set at run time)
   reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR
 
@@ -165,7 +165,7 @@ routine H05 @ 0x31b0
   calls Memcpy TlbInv
   stops 0x218
   frame 0x60
-  hint 0x3248 reveal RangeFree();
+  hint 0x3248 { reveal RangeFree(); FreeBuf(h1, own, r3, r5 & 0xffff_ffff); }
   reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR
 
 # 0x3a: for r4 <= 0x14 (and the flags at 0x30), hashes the key area (through the pointer at
@@ -179,7 +179,7 @@ routine H3a @ 0x50d8
   calls Check204 Sha KBuf Memcpy
   frame 0x80
   buffer -0x30 0x14
-  hint 0x517c reveal RangeFree();
+  hint 0x517c { reveal RangeFree(); FreeBuf(h1, own, r3, r5 & 0xffff_ffff); }
   reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR
 
 # 0x40: encrypts one 16-byte block with AES-128 under the key at offset 0xe0 of the key area (the

@@ -229,6 +229,9 @@ impl W<'_> {
                     // stores back in the callee's precondition: the stored value, as a fact
                     if self.stackargs && *guard == Guard::Frame && (*n == 4 || *n == 8) {
                         format!("  StoreLoad({m}, ra, {n}, v); StoreLoadFrame({m}, ra, {n}, v);", m = name(mem))
+                    } else if self.stackargs && *guard == Guard::Frame {
+                        // a narrower store between a stack argument's store and the call
+                        format!("  StoreLoadFrame({m}, ra, {n}, v);", m = name(mem))
                     } else {
                         String::new()
                     },
@@ -810,7 +813,11 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         reqs.push(format!("{n}_T{pc:x}(mem_0)"));
     }
     let own_internal = if r.implements.is_some() { None } else { Some(&internal) };
-    l.extend(header(n, false, r.vector, &f, &written, &sizes, own_internal, &reqs, &posts));
+    let mut h = header(n, false, r.vector, &f, &written, &sizes, own_internal, &reqs, &posts);
+    if r.isolate {
+        h[0] = h[0].replacen("method ", "method {:isolate_assertions} ", 1);
+    }
+    l.extend(h);
     l.push("{".into());
     // Mask: the simplifier relies on the mask facts; RangeOK: a `writes` callee's precondition,
     // a disjunction of the opaque RangeFree and RangeOwnedE (each revealed where needed)

@@ -7,13 +7,14 @@
 # r4 + r5 - r9 compared by cmplw, or r3 + r5 into r12, which is never read. Its first
 # instruction saves d at r1 - 8 (the caller's red zone), reloaded before each blr. Stores only in
 # [d, d + n) and that doubleword (SPEC §5.3). Assumed for a destination of free memory outside the
-# HV (real address below 2^40: not this thread's stack), as the kernel's buffers are, or an interval
-# of cells of a lock the caller holds (RangeOwnedE: 0x2e4c0's copy into P + 0x700, under 0x62c4).
+# HV (real address below 2^40, or crypted: never this thread's stack), as the kernel's buffers are,
+# or an interval of cells of a lock the caller holds (BufOK; 0x2e4c0 copies into P + 0x700 under
+# 0x62c4, 0x50 into a crypted view of the kernel's buffer).
 contract Memcpy @ 0xa880
   reads    r1 r3 r4 r5 LR
   modifies r0 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca
   saves    r1 r3 LR
-  requires (RangeFree(h1, r3, r5 & 0xffff_ffff) && RealAddr(r3) + (r5 & 0xffff_ffff) <= 0x100_0000_0000) || RangeOwnedE(own, r3, r5 & 0xffff_ffff)
+  requires BufOK(h1, own, r3, r5 & 0xffff_ffff)
   requires r1 - h1 - 0x208 < 0x1cf8
   hole     RealAddr(r1 - 8), 8
 
@@ -220,3 +221,65 @@ contract AesCbc @ 0xb370
   requires RangeFree(h1, r7, 0x10) && RealAddr(r7) + 0x10 <= 0x100_0000_0000
   requires 0x350 <= r1 - h1 && r1 - h1 <= 0x1f00
   hole     RealAddr(r1 - 0x150), 0x150
+
+# 0xe14 (line copy, SPEC §5.3 linecopy): copies r5 128-byte lines from r3 to r4: saves r16-r31 and
+# LR below r1 (0xa7d8, the red zone [r1 - 0x88, r1)), flushes the source lines (dcbst), then per
+# line loads 16 doublewords, flushes and invalidates the source line (dcbf, icbi), zeroes the
+# destination line (dcbzl) and stores the 16 doublewords; restores (0xa828). Read 2026-12-03: no
+# other store; CTR = r5 (r5 = 0 would loop 2^64 times, excluded). Assumed (A11).
+contract LineCopy @ 0xe14
+  reads    r1 r3 r4 r5 LR
+  modifies r3 r4 r6 r12 CTR
+  saves    r1 r16 r17 r18 r19 r20 r21 r22 r23 r24 r25 r26 r27 r28 r29 r30 r31 LR
+  requires 1 <= r5 && r5 <= 0x40_0000 && BufOK(h1, own, r4, r5 << 7)
+  requires 0x288 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x88), 0x88
+
+# 0xb4a8 (far stub, li r11,0x1fc; b 0x77c -> far 0x23108): RC4 under a key: key (r3, r4 bytes),
+# buffer (r5, r6 bytes) encrypted in place. Read 2026-12-03: frame 0x170 (r30, r31, LR saved
+# below r1), the state (0x102 bytes) at its r1 + 0x50, set by the leaf 0x23170 and used by the
+# leaf 0x23218; the canary word r2 + 0x1_0000 at its r1 + 0x154 checked by 0x204 (the panic
+# otherwise). Stores only in its frame and [r5, r5 + r6) (CTR = r6, r6's low word 0: none). Assumed
+# (A11).
+contract Rc4Crypt @ 0xb4a8
+  reads    r1 r2 r3 r4 r5 r6 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 r30 r31 LR
+  requires r6 <= 0x1_0000 && BufOK(h1, own, r5, r6)
+  requires 0x380 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x170), 0x170
+
+# 0xb4a0 as Rc4, for a buffer anywhere an assumed routine may write (BufOK): the seal routines
+# 0x36a8 and 0x6828 draw the blob's nonce into it (a crypted view of the kernel's buffer).
+contract RngF @ 0xb4a0
+  reads    r1 r2 r3 r4 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6a90)) == 0
+  requires r4 <= 0x100 && BufOK(h1, own, r3, r4)
+  requires 0x280 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x70), 0x70
+
+# 0xb458 as HmacSha, for the seal and open routines (0x36a8, 0x3760, 0x6760, 0x6828): the MAC goes to
+# a buffer BufOK allows or to the caller's frame window [r1 + 0x60, r1 + 0x90), the second hole.
+contract HmacShaF @ 0xb458
+  stackargs 0x50 0x10
+  reads    r1 r3 r4 r5 r6 r7 r8 r9 r10 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires Load(mem, RealAddr(r1 + 0x5c), 4) == 0 || (var o := Load(mem, RealAddr(r1 + 0x50), 8); var n := if Load(mem, RealAddr(r1 + 0x5c), 4) < 0x14 then Load(mem, RealAddr(r1 + 0x5c), 4) else 0x14; BufOK(h1, own, o, n) || (0x60 <= o - r1 && o - r1 <= 0x90 - n))
+  requires 0x6c0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x4c0), 0x4c0
+  hole2    RealAddr(r1 + 0x60), 0x30
+
+# 0xb458 as HmacShaF with the window [r1 + 0x60, r1 + 0x70): for 0x6828, whose 0xa0-byte frame keeps
+# saved registers from r1 + 0x80 (HmacShaF's window would reach them).
+contract HmacShaG @ 0xb458
+  stackargs 0x50 0x10
+  reads    r1 r3 r4 r5 r6 r7 r8 r9 r10 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires Load(mem, RealAddr(r1 + 0x5c), 4) == 0 || (var o := Load(mem, RealAddr(r1 + 0x50), 8); var n := if Load(mem, RealAddr(r1 + 0x5c), 4) < 0x14 then Load(mem, RealAddr(r1 + 0x5c), 4) else 0x14; BufOK(h1, own, o, n) || (0x60 <= o - r1 && o - r1 <= 0x70 - n))
+  requires 0x6c0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x4c0), 0x4c0
+  hole2    RealAddr(r1 + 0x60), 0x10

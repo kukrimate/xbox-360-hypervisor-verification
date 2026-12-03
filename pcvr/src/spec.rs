@@ -32,6 +32,9 @@ pub struct Routine {
     /// `loadfacts`: frame stores state the value they store (StoreLoad, StoreLoadFrame), for a
     /// routine that reads memory again across them (as a `stackargs` caller does)
     pub loadfacts: bool,
+    /// `isolate`: each assertion of the routine is its own verification condition
+    /// (`{:isolate_assertions}`), for a routine whose batches of cheap goals time out together
+    pub isolate: bool,
     pub frame: Option<String>,
     pub saves: Vec<String>,
     pub writes: Option<(String, String)>,
@@ -179,6 +182,7 @@ pub fn parse(path: &str) -> Res<Vec<Routine>> {
             "hole" => r.hole = Some(pair(rest)?),
             "hole2" => r.hole2 = Some(pair(rest)?),
             "loadfacts" => r.loadfacts = true,
+            "isolate" => r.isolate = true,
             "frame" => {
                 r.frame = Some(rest.to_string());
                 r.hole = Some((format!("RealAddr(r1 - {rest})"), rest.to_string()));

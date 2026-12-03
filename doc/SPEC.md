@@ -80,9 +80,10 @@ Goals, for every reachable state and every thread:
   `specs/assumed.pcvs`; its generated file says ASSUMED), named here, so that every result says
   which contracts it assumes:
   - memcpy `0xa880` (`Memcpy`): stores only in [d, d + n) and the doubleword at r1 - 8 (its first
-    instruction saves d there), for d of free memory below real address 2^40; n is r5's low word
-    (every use of r5 in the code is 32-bit, read 2026-12-03); changes r0, r4-r12, CTR, CR and CA.
-    Called by 0x05, 0x3a and 0x52;
+    instruction saves d there), for d allowed by `BufOK` (`platform/Hv.dfy`): free memory below
+    real address 2^40 or crypted (selector 3, never HV-private: A3), or cells of a lock the caller
+    holds (§5.5); n is r5's low word (every use of r5 in the code is 32-bit, read 2026-12-03);
+    changes r0, r4-r12, CTR, CR and CA. Called by 0x05, 0x3a, 0x4f, 0x50, 0x51, 0x52, 0x55, 0x56;
   - SHA-1 `0x4_0002_2db8` through its stub `0xb4d8` (`Sha`): stores only in [out, out + lout)
     (lout <= 20) and in the 0x400 bytes of this thread's stack below r1, for out of free memory
     below real address 2^40 or in the caller's frame within 0x400 bytes above r1 (then stated as
@@ -105,10 +106,22 @@ Goals, for every reachable state and every thread:
   - RC4 in place (far `0x20060`) through `0xb4a0` (`Rc4`): stores only in [buf, buf + n) (n <=
     0x100), in its global state r2 + 0x1_6980..0x1_6a82 under its own lock 0x6a90 (taken and
     released inside), and in the 0x70 bytes below r1 (read 2026-12-03, the crypto footprint
-    census); buf in the caller's frame. Called by 0x1f (its random ID).
+    census); buf in the caller's frame. Called by 0x1f (its random ID). As `RngF`, the same
+    routine for a `BufOK` buffer: the blob seals `0x36a8` and `0x6828` (their 8-byte nonce);
   - HMAC-SHA-1 (far `0x23060`) through `0xb458` (`HmacSha`): stores only min(len, 0x14) bytes
     of the MAC to out (out and len are its stack arguments at r1 + 0x50, r1 + 0x5c, `stackargs`)
-    and the 0x4c0 bytes below r1 (read 2026-12-03); out of free memory below 2^40. Called by 0x3c;
+    and the 0x4c0 bytes below r1 (read 2026-12-03); out of free memory below 2^40. Called by 0x3c.
+    As `HmacShaF` (and `HmacShaG`), the same routine with out `BufOK` or in the caller's frame
+    window [r1 + 0x60, r1 + 0x90) (`0x6828`, its frame 0xa0: [r1 + 0x60, r1 + 0x70)), a second
+    hole: the blob seals and opens `0x36a8`, `0x3760`, `0x6828`, `0x6760`;
+  - RC4 under a key (far `0x23108`) through `0xb4a8` (`Rc4Crypt`): stores only in [buf, buf + n)
+    (n <= 0x1_0000, buf `BufOK`) and its frame, the 0x170 bytes below r1 (the 0x102-byte state at
+    its r1 + 0x50, set by the leaf `0x23170`, used by the leaf `0x23218`; read 2026-12-03); the key
+    is only read. Called by the blob routines above;
+  - the line copy `0xe14` (`LineCopy`, §5.3 linecopy): stores only the k 128-byte lines from d
+    (1 <= k <= 0x40_0000, [d, d + 128k) `BufOK`) and the 0x88 bytes below r1 (r16-r31 and LR,
+    through `0xa7d8`/`0xa828`); cache operations only otherwise (dcbst, dcbf, icbi, dcbzl; read
+    2026-12-03). Called by the kernel-buffer views `0x3280` and `0x3358` (§5.4);
   - DES (far `0x21270`, `0x21710`, `0x21968`, `0x21c08`) and two-key 3DES (far `0x217c0`,
     `0x21840`, `0x21bc8`) through `0xb428`, `0xb420`, `0xb430`, `0xb438`, `0xb410`, `0xb408`,
     `0xb418` (`DesBlock`, `DesCbc`, `DesKey`, `DesParity`, `Des3Block`, `Des3Cbc`, `Des3Key`):
@@ -285,7 +298,8 @@ OPEN_M(0) = first(M 0); OPEN_M(i) = first(M i) ∨ (OPEN_M(i−1) ∧ ¬last(M(i
   0x3c's key fetch (0x5438, 0x5498): their only stores are 0x3fc0 and 0x3fe8 in the one-time init
   `0x3f88` (every `std` to the two offsets in the image). So is 0x1_6628 (= B + 0xf800, the security
   settings S; only store `0x3fd8`), since its first consumers 0x54-0x5b and `Mirror` (2026-12-03).
-  0x1_6398 is the same kind, to be added with its first consumer.
+  So is 0x1_6398 (= B + 0x4000, the Ex key vault V; only store `0x3fc8`), since its first consumers
+  0x4e, 0x4f, 0x50 and 0x51 (2026-12-03).
 
 ## 5. Obligations
 ### 5.1 Obligations
@@ -442,13 +456,25 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
 - FAILS, only at their writes to the security settings S = B + 0xf800 (no lock: FINDINGS D5, D15;
   `specs/settings.pcvs`): 0x54 (`0x68d8`: the memset `0x6924`, `0x6930`, `0x6940`), 0x57
-  (`0x6bb0`: `0x6c28`), 0x59 (`0x6c98`: `0x6ce8`), 0x5b (`0x6d58`: `0x6dac`). Everything else
-  verifies, including their callees: the settings mirror `Mirror` (stub `0xb138` → `0x2e4c0`, with
+  (`0x6bb0`: `0x6c28`), 0x59 (`0x6c98`: `0x6ce8`), 0x5b (`0x6d58`: `0x6dac`), 0x56 (`0x6968`, save:
+  `0x69ec`, `0x6a08`, `0x6a18`) and 0x55 (`0x6a50`, load: the memcpy `0x6ae4`, the open `0x6af0`
+  in place, `0x6b60`, the memset `0x6b7c`, `0x6b84`, `0x6b88`). Everything else verifies,
+  including their callees: the settings mirror `Mirror` (stub `0xb138` → `0x2e4c0`, with
   `0x2e220` inlined), which copies S into P under 0x62c4 and fails only at `0x2e2e0` (P + 0x604,
   FINDINGS D17), `DvdVer` (stub `0xb0b8` → `0x27f08`, P + 0x648 under 0x62c4) and the compare
   `Cmp` (`0x23500`). `Flags` (`0x3830`: the flag word at EA 0x30 and P + 0x610 under 0x665c)
-  verifies; its callers are still assumed.
-- ASSUMED (the dispatcher's result depends on them): the other 59 distinct targets of the table.
+  verifies; of its callers 0x4e, 0x4f and 0x55 are verified, the others still assumed.
+- FAILS, only at their writes to the Ex key vault V = B + 0x4000 (no lock: FINDINGS D13;
+  `specs/exvault.pcvs`): 0x4e (`0x6240`: the memset `0x628c`), 0x51 (`0x6498`: `0x65ac`,
+  `0x65b8`, `0x65c0`; the slot's offset and size from the image's tables, left arbitrary) and 0x4f
+  (`0x62c0`, load: the memcpy `0x6354`, the open `0x635c` in place, the memset `0x637c`).
+- VERIFIED: 0x50 (`0x63c0`, save the vault: it writes only the kernel's buffer, through its crypted
+  view, and its own stack; what it reveals is FINDINGS D14, outside G3/G4), and the routines of the
+  blobs (`specs/kbuf.pcvs`): the kernel buffer's crypted view `0x3280` (`KPage`: RNG, then
+  `LineCopy`) and its copy back `0x3358` (`KPageOut`, a tail call), `0x398` (`RmiSet`), the seals
+  `0x36a8` (`Seal`, 0x4000 bytes) and `0x6828` (`SetSeal`, 0x400) and the opens `0x3760` (`Open`)
+  and `0x6760` (`SetOpen`), each for a `BufOK` blob, and `0x2b70` (`SetBump`, loads only).
+- ASSUMED (the dispatcher's result depends on them): the other 53 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
   0x6b and others (stores into the key area at 0x76_01ee_0000 through the pointers
   boot writes at r2 + 0x1_63c0..0x1_6660, §5.5: the census finds most of it written with no lock, an
@@ -571,8 +597,8 @@ instruction of the thread under analysis (the environment step `Env`, or `EnvV` 
 | zerochk(p, n) | loads ⊂ [p, p+n) |
 | memcmp(a, b, n) | loads ⊂ [a, a+n) ∪ [b, b+n) |
 | memset(p, v, n) | stores ⊂ [p, p+n) |
-| memcpy(d, s, n) (A11) | stores ⊂ [d, d+n), loads ⊂ [s, s+n); d free memory or owned cells (§5.5) |
-| linecopy(s, d, k) | stores ⊂ [d, d+128k), loads ⊂ [s, s+128k) |
+| memcpy(d, s, n) (A11) | stores ⊂ [d, d+n), loads ⊂ [s, s+n); d `BufOK` (A11) |
+| linecopy(s, d, k) `0xe14` (A11) | stores ⊂ [d, d+128k), loads ⊂ [s, s+128k) |
 | cache flush(ea, len) | no data effect |
 | zerolines(p, k) `0x3c4` | stores ⊂ [p, p+128k) |
 | sha(…) (A11) | stores ⊂ out[0, outlen) |
@@ -662,6 +688,6 @@ smaller than the map, never larger. The assumed memcpy (A11) takes the same disj
     and [B+0xfd80, B+0xfe00) (0x38). No lock covers them, so none are owned cells. Decided
     *(user, 2026-12-03)*: no lockless allow-list; a handler writing them gets a spec that fails
     exactly at those writes, listed in `tests/expected.txt` with its finding (FINDINGS D5,
-    D13-D16), as 0x5d's does. Done for 0x54, 0x57, 0x59, 0x5b (§5.4).
+    D13-D16), as 0x5d's does. Done for 0x4e, 0x4f, 0x51, 0x54-0x57, 0x59, 0x5b (§5.4).
   Every write is bounded by a constant (slot tables at r2 + 0x1_0e48/0x0ec0 and 0x1_0fa4/0x0fc0,
   index checks); none is unbounded.

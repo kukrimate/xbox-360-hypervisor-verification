@@ -841,6 +841,72 @@ With both, 0x3c inlines 0x5348 unchanged; `stackargs` (§9) carries HmacSha's st
   restores (XBuf: r1, r28-r31, LR) makes the caller lose r1, so its stack slots are no longer
   lifted and a frame load asserts a false `_Out`, which also times out.
 
+### 13. The kernel-buffer views and the blobs (as built 2026-12-03)
+- **Tail calls:** a `b` (no link) to the entry of a contract the routine `calls`, outside its own
+  ranges, is a call with ret = LR followed by the routine's computed return through LR (`0x3358`
+  ends in `b 0xe14`). The callee returns through LR, which is this routine's return address, so
+  the two are the same; the caller's checks (Kept, the call's preconditions) are a normal call's.
+- **`isolate`** (a routine directive): `{:isolate_assertions}` on the routine's method, one VC per
+  check. For routines whose batches hold many cheap goals that time out together, while each
+  verifies alone in the same context (`Seal`: all 966 checks pass isolated, in 54 s on 8 cores;
+  batched, four time-outs that moved with every cut). Used by `KPage`, the four blob routines and
+  0x55. The cost the markers of "Verification conditions" avoid (checks × method size) stays
+  small for these routines (under 70 instructions).
+- **Narrow stores keep load facts:** with `loadfacts` (or a `stackargs` callee), a 1- or 2-byte
+  frame store now gets `StoreLoadFrame` too (generalized to every size): a halfword stored between
+  a stack argument's store and the call (`0x3760`'s `sth` at `0x37b0`) otherwise cut the chain of
+  load facts, a genuine failure of the next hint.
+- **Spelling of lemma arguments:** Dafny passes a literal argument as `Lit(K)`, so a lemma's
+  conclusion about `RealAddr(r1 + k)` with k = 0x50 is not the term `RealAddr(r1 + 0x50)` of the
+  generated code; joining them takes a quantifier round, which instantiates every `StackKeepX`
+  (one per `Env`) on the `Rd8` terms of `Load` and timed out each step of a stack argument's chain
+  (10-30 s; read in the `.bpl`). The frame lemmas (`FrameLoadEnv`, `FrameLoadEnv4`,
+  `CallEnvLoadKept`, `HoleClear`) therefore take the address as an expression argument
+  (`r1 + 0x50`, not Lit-wrapped) and state their conclusions about it. A hint that carries a
+  stack argument restates its value at every step (as H3c's), so no step needs transitivity.
+
+### 14. Parameter homes above a handler's entry r1 (design, 2026-12-03)
+**Problem.** A routine may store an argument into its home in the caller's frame, r1_0 + 0x10 +
+8i for r(3+i) (the low word at + 4: the image's ABI). A handler's r1_0 is h1 + 0x1ef8, so its homes
+lie in [h1 + 0x1f08, h1 + 0x1f48), above the modelled stack [h1 + 0x200, h1 + 0x1f00): 0x36
+(`0x4304`, r6) and 0x22 (`0x937c`, r3) store there and would fail `StoreOK`.
+**Facts (census 2026-12-03, every load and store of the image):** no instruction has a
+displacement in [0x1f00, 0x2000); the only stores above a handler's r1_0 are those two homes. So
+[h1 + 0x1f00, h1 + 0x2000), the top of the thread's 8 KB block, is used by nothing but these homes:
+thread-private, as the stack is.
+**Design.**
+1. `StackR` and `InStack` (`platform/Hv.dfy`) cover [h1 + 0x200, h1 + 0x2000): the thread's own
+   memory. Rely: other threads leave it alone (they use their own h1, the census). Guarantee: the
+   thread may store there. Kept: a callee keeps it outside its holes (no callee writes there).
+2. The contract Handler gets `hole2 RealAddr(r1 + 0x10), 0x40` (the homes of r3-r10), so a
+   handler may write them and the dispatcher reads nothing there.
+3. The dispatcher's hole (`specs/syscall.pcvs`) grows to [h1 + 0x200, h1 + 0x2000), to contain the
+   handler's second hole.
+Nothing else changes: the bounds `r1 - h1 <= 0x1f00` of the contracts bound r1, not the range.
+SPEC §3.1 gets the census as the source of the wider stack.
+
+### 15. `keep`: a frame cell in memory whose value a routine reads again much later (design)
+**Problem.** 0x36 copies the kernel's 0x80-byte header into its frame (memcpy, so the cells are a
+`buffer`, not lifted), reads its size at `0x4348` and reads it again at `0x4f1c`/`0x4f28`, about
+200 steps and 60 calls later, for the memset and the copy back. Carrying the value by hints needs a
+lemma at every step (as Seal's stack arguments do over ten): hundreds of lines.
+**Design.** A routine directive `keep K SZ AT`: the cell [r1_0 - K, + SZ) (SZ 4 or 8) keeps, on
+every path from AT, the value it has after AT's step. pcvr emits:
+1. at AT, `kp := mem` (a ghost `Mem` declared at the method's top, assigned there);
+2. after every memory step dominated by AT, a lemma call of the form `Load(out, A, SZ) ==
+   Load(kp, A, SZ)` from the same for its input, A = `RealAddr(r1_0 - K)` passed as an expression
+   (§13, spelling):
+   - `Env`: `KeepEnv`, from `StackKeepX` (A is on the stack: bounds on r1_0 - h1);
+   - a frame store at r1_0 - j: `KeepFrame`, from the constants j, n, K, SZ (pcvr checks they are
+     disjoint, else an error);
+   - any other store at ra: `KeepStore`, whose precondition `Apart(ra, n, A, SZ)` is the routine's
+     obligation (a store to the crypted view: selector 3 against the stack's 1);
+   - a call: `KeepCall` (or `KeepCall2` with a second hole), from the callee's `StackKeepX` outside
+     its holes; its precondition `Clear(c_lo, c_len, A, SZ)` is asserted as for a live slot (§11).
+A load of the cell after AT then sees `Load(mem, A, SZ) == Load(kp, A, SZ)` and, by the load at
+AT, the register it read there. Nothing is assumed: every fact is a lemma call with its
+preconditions checked. A memory φ at a join takes the fact from each incoming edge (as hints, §12).
+
 ## What `pcv.py` features carry over
 
 All of them: the spec language (minus `slots`, plus slot names in invariants), `frame`, `writes`,

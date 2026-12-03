@@ -1,0 +1,74 @@
+# The Ex key vault V = B + 0x4000 (0x4000 bytes; pointer at r2 + 0x1_6398, a boot fact): key ids
+# 0x100-0x10d in slots V + 0x18 + off (offset halfwords at r2 + 0x1_0fa4, size and flag words at
+# r2 + 0x1_0fc0). V is written by its handlers with no lock (FINDINGS D13, D14): each handler spec
+# is expected to FAIL exactly at its writes into V (tests/expected.txt), as the rule stays (user,
+# 2026-12-03). Everything else must verify.
+
+# 0x4e (0x6240): if the flags at EA 0x30 have 0x2 and 0x1 set and 0x100 clear (read without a
+# lock), zeroes V (memset, 0x4000 bytes) and sets the flag 0x100 ("vault present", Flags).
+# Expected to FAIL at the memset 0x628c only.
+routine H4e @ 0x6240
+  range 0x6240 0x62b8
+  implements Handler
+  calls Memset Flags
+  stops 0x218
+  frame 0x60
+  hint 0x6288 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x6298 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit
+
+# 0x51 (0x6498): if the flags have 0x2, 0x100 and 0x1 set, for key id r3 in [0x100, 0x10d] (ids
+# 0x103-0x108 only for a loaded image with privilege 8, Priv), checks the kernel's buffer r4 of
+# length r5 (KBuf) and copies it into the key's slot: for a fixed-size key (flag bit 16) exactly
+# the size (memcpy); otherwise the slot is zeroed (memset), its first halfword set to the length
+# (at most the size - 2) and the key copied after it (memcpy). The slot's offset and size come from
+# the image's tables, left arbitrary here (`havoc`), so the slot's address is unknown: the writes
+# fail as writes to V would. Expected to FAIL at the memset 0x65ac, the store 0x65b8 and the memcpy
+# 0x65c0 only.
+routine H51 @ 0x6498
+  range 0x6498 0x65e0
+  range 0xa858 0xa870
+  inline 0xa808 0xa81c 0x64a0
+  implements Handler
+  calls Priv KBuf Memset Memcpy
+  stops 0x218
+  frame 0x80
+  havoc 0x653c 0x6540
+  hint 0x64fc { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x654c { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR
+
+# 0x4f (0x62c0, load the vault): if the flags have 0x2 set, 0x100 clear and 0x1 set, for a
+# page-aligned kernel buffer r3 of r4 = 0x4000 bytes: RMI cleared (RmiSet), the buffer's crypted
+# view (KPage), copied into V (memcpy) and opened in place (Open: RC4, then the MAC checked); on a
+# bad MAC V is zeroed (memset) and the result is 0xc800000a. Either way the flag 0x100 is set
+# (Flags; also after a bad MAC, over the zeroed V: FINDINGS D13), the view copied back (KPageOut)
+# and RMI set again. Expected to FAIL at its writes into V only: the memcpy 0x6354, Open 0x635c
+# (its blob is V) and the memset 0x637c.
+routine H4f @ 0x62c0
+  range 0x62c0 0x63bc
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x62c8
+  implements Handler
+  calls RmiSet KPage Memcpy Open Memset Flags KPageOut
+  stops 0x218
+  frame 0x70
+  hint 0x6350 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x6358 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x636c { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x6388 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit
+
+# 0x50 (0x63c0, save the vault): if the flags have 0x2, 0x100 and 0x1 set, for a page-aligned
+# kernel buffer r3 of r4 = 0x4000 bytes: RMI cleared, the buffer's crypted view (KPage), V copied
+# into it (memcpy: V is read without a lock, FINDINGS D13), sealed in place (Seal) and copied back
+# (KPageOut); RMI set again. Writes nothing but the kernel's buffer and its own stack.
+routine H50 @ 0x63c0
+  range 0x63c0 0x6494
+  implements Handler
+  calls RmiSet KPage Memcpy Seal KPageOut
+  stops 0x218
+  frame 0x60
+  hint 0x6454 { CViewBuf(h1, own, r3, 0x4000, 0, 0x4000); }
+  hint 0x645c { CViewBuf(h1, own, r3, 0x4000, 0, 0x4000); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit

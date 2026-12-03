@@ -8,3 +8,19 @@ H57 0x6c28 FINDINGS D5, D15: S + 0x28 (detected) read-modify-written with no loc
 H59 0x6ce8 FINDINGS D5, D15: S + 0x30 (activated) written with no lock
 H5b 0x6dac FINDINGS D5, D15: a stat counter of S incremented with no lock
 Mirror 0x40002e2e0 FINDINGS D17: P + 0x604, written under 0x62c4 here and without it by 0x30
+H4e 0x628c FINDINGS D13: memset of the Ex key vault V, which no lock protects
+H51 0x65ac FINDINGS D13: memset of a key slot in V (its offset from the image's tables) with no lock
+H51 0x65b8 FINDINGS D13: a key slot's length halfword in V written with no lock
+H51 0x65c0 FINDINGS D13: memcpy of the kernel's key into V with no lock
+H4f 0x6354 FINDINGS D13: memcpy of the kernel's blob into V with no lock
+H4f 0x635c FINDINGS D13: 0x3760 opens the blob in place in V (RC4) with no lock
+H4f 0x637c FINDINGS D13: memset of V after a bad MAC with no lock
+H56 0x69ec FINDINGS D15: S + 0x19 (update sequence) written with no lock
+H56 0x6a08 FINDINGS D15: S + 0x19 incremented with no lock
+H56 0x6a18 FINDINGS D15: S + 0x20 (the kernel's token) written with no lock
+H55 0x6ae4 FINDINGS D15: memcpy of the kernel's blob into S with no lock
+H55 0x6af0 FINDINGS D15: 0x6760 opens the blob in place in S (RC4) with no lock
+H55 0x6b60 FINDINGS D15: S + 0x30 (activated) masked with no lock
+H55 0x6b7c FINDINGS D15: memset of S after a rejected blob with no lock
+H55 0x6b84 FINDINGS D15: S + 0x30 (activated) := -1 with no lock
+H55 0x6b88 FINDINGS D15: S + 0x28 (detected) written with no lock

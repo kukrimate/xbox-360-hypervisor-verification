@@ -1,0 +1,218 @@
+# Kernel buffers seen through a crypted view (the key-vault and settings load/save handlers, FINDINGS
+# D13-D15): 0x3280 copies a kernel page into a crypted (selector 3) view of itself with random
+# whitening, 0x3358 copies it back to the raw view. Both views are free memory (RangeFree: the
+# raw view below 2^40, the crypted one any whitening; SPEC A3: crypted memory is never secret).
+
+# 0x398: LPCR bit 62 (RMI, value 0x2) := r3 & 1, then a local TLB invalidation (tlbiel, sync,
+# isync: no effect on memory, A1); 0x384's tail (Rmi), called directly by the load/save handlers.
+routine RmiSet @ 0x398
+  range 0x398 0x3c0
+  modifies r3 r4 LPCR
+  ensures  (LPCR ^ LPCR_0) & !0x2 == 0
+
+# 0x3280: for a kernel buffer r3 (128-byte aligned, physical address in [0x4_0000, 0x2000_0000))
+# of r4 bytes (a nonzero multiple of 128 that fits below 0x2000_0000; the panic 0x218 otherwise),
+# draws 8 random bytes (Rc4 at 0xb4a0, into its frame), forms the crypted view of the buffer with
+# 10 of them as whitening (bits 39:30) and copies the buffer's lines from the raw view into it
+# (LineCopy, A11); returns the view's EA (stored in the frame, read back after the copy).
+routine KPage @ 0x3280
+  range 0x3280 0x3350
+  calls Rc4 LineCopy
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6a90)) == 0
+  requires 0x400 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires r4 <= 0x2000_0000
+  ensures  CView(r3, r4_0) && r3 & 0x7f == 0
+  frame    0x70
+  hole     RealAddr(r1 - 0xf8), 0xf8   # and its callees' stack below the frame (LineCopy 0x88)
+  buffer   -0x20 8   # the random bytes, then the view's EA
+  loadfacts
+  isolate   # batches of cheap goals time out together
+  reveal   RealAddr, LockBit, ValidH1, StackR, InR, CView
+  hint 0x332c CViewBuf(h1, own, r4, r5 << 7, 0, r5 << 7); FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); var mc := mem;
+  hint 0x3330 CallEnvLoadKept(h1, r1, 0x88, 0x88, 0x50, r1 + 0x50, mc, mem_pre, mem);
+
+# 0x3358: for a crypted view r3 as 0x3280 returns (checked: aligned, selector 3, the physical
+# address in [0x4_0000, 0x2000_0000)) of r4 bytes, copies its lines back to the raw view (a tail
+# branch to LineCopy, A11); the panic 0x218 otherwise.
+routine KPageOut @ 0x3358
+  range 0x3358 0x33d0
+  calls LineCopy
+  stops 0x218
+  modifies r3 r4 r5 r6 r9 r10 r11 r12 CTR crall
+  saves    r1 LR
+  requires 0x288 <= r1 - h1 && r1 - h1 <= 0x1f00 && r4 <= 0x2000_0000
+  hole     RealAddr(r1 - 0x88), 0x88   # LineCopy's save area
+  reveal   RealAddr, ValidH1, StackR, InR
+  hint 0x33c8 RawBuf(h1, own, r4, r5 << 7, r11);
+
+# 0x36a8 (seal, FINDINGS D13): for a 0x4000-byte blob r3 (a crypted view of the kernel's buffer,
+# BufOK), draws 8 random bytes at +0x10 (RngF), MAC := HMAC-SHA-1 under the 16-byte key at EA 0x20
+# of [+0x10, +0x4000) and the halfword 0x0712 to [+0, +0x10) (HmacShaF), RC4 key := HMAC of the
+# MAC (to its frame), then RC4 over [+0x10, +0x4000) in place (Rc4Crypt); the canary checked
+# (0x204). Saves r29-r31 and LR through 0xa80c (inlined), restores through 0xa85c.
+routine Seal @ 0x36a8
+  range 0x36a8 0x375c
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x36b0
+  calls RngF HmacShaF Rc4Crypt Check204
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6a90)) == 0
+  requires 0x770 <= r1 - h1 && r1 - h1 <= 0x1f00 && BufOK(h1, own, r3, 0x4000)
+  frame    0xb0
+  hole     RealAddr(r1 - 0x570), 0x570   # and HmacShaF's stack below the frame
+  buffer   -0x60 0x40   # the stack arguments (0x50, 0x5c), 0x0712, the RC4 key, the canary
+  loadfacts
+  isolate   # batches of cheap goals time out together
+  reveal   RealAddr, LockBit, ValidH1, StackR, InR
+  hint 0x36d8 { BufSub(h1, own, r31, 0x4000, 0x10, 8); }
+  hint 0x36e4 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; }
+  hint 0x36e8 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; }
+  hint 0x36ec { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; }
+  hint 0x36f0 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; }
+  hint 0x36f4 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; }
+  hint 0x36f8 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; }
+  hint 0x36fc { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x3700 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x3704 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x3708 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; BufSub(h1, own, r31, 0x4000, 0, 0x10); assert BufOK(h1, own, r31, 0x10); }
+  hint 0x3718 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x371c { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x3720 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x3724 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x3728 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x372c { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; }
+  hint 0x3730 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; }
+  hint 0x3734 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; }
+  hint 0x3738 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; }
+  hint 0x374c { BufSub(h1, own, r31, 0x4000, 0x10, 0x3ff0); }
+
+# 0x3760 (open, FINDINGS D13): for a 0x4000-byte blob r3 as 0x36a8 seals it (BufOK), RC4 key :=
+# HMAC-SHA-1 under the key at EA 0x20 of the stored MAC [+0, +0x10) (HmacShaF, to its frame), RC4
+# over [+0x10, +0x4000) in place (Rc4Crypt), then the MAC of [+0x10, +0x4000) and 0x0712 (to its
+# frame) compared with the stored one (0xb480, CmpCt); the canary checked (0x204). Returns 1 if they
+# are equal, 0 otherwise. Saves r29-r31 and LR through 0xa80c (inlined), restores through 0xa85c.
+routine Open @ 0x3760
+  range 0x3760 0x3828
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x3768
+  calls HmacShaF Rc4Crypt CmpCt Check204
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000
+  requires 0x780 <= r1 - h1 && r1 - h1 <= 0x1f00 && BufOK(h1, own, r3, 0x4000)
+  ensures  r3 <= 1
+  frame    0xc0
+  hole     RealAddr(r1 - 0x580), 0x580   # and HmacShaF's stack below the frame
+  buffer   -0x70 0x50   # the stack arguments (0x50, 0x5c), 0x0712, the two MACs, the canary
+  loadfacts
+  isolate   # batches of cheap goals time out together
+  reveal   RealAddr, ValidH1, StackR, InR
+  hint 0x378c { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; }
+  hint 0x3790 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; }
+  hint 0x3794 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; }
+  hint 0x3798 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x379c { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x37a0 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x37a4 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x37a8 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x37ac { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x37b0 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x37b4 { HoleClear(h1, r1_0, r1 + 0x60, 0x60, 0x30, r1_0 - 0x20, 0x20, 8); HoleClear(h1, r1_0, r1 + 0x60, 0x60, 0x30, r1_0 - 0x18, 0x18, 8); HoleClear(h1, r1_0, r1 + 0x60, 0x60, 0x30, r1_0 - 0x10, 0x10, 8); HoleClear(h1, r1_0, r1 + 0x60, 0x60, 0x30, r1_0 - 0x8, 0x8, 8); FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x37cc { BufSub(h1, own, r31, 0x4000, 0x10, 0x3ff0); }
+  hint 0x37dc { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x37e0 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x37e4 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x37e8 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x37ec { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x37f0 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x80; }
+  hint 0x37f4 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x80; }
+  hint 0x37f8 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x80; }
+  hint 0x37fc { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x80; }
+
+# 0x6828 (settings seal): 0x36a8 for a 0x400-byte blob r3 (BufOK): 8 random bytes at +0x10 (RngF),
+# MAC := HMAC-SHA-1 under the key at EA 0x20 of [+0x10, +0x400) to [+0, +0x10), RC4 key := HMAC of
+# the MAC (to its frame; HmacShaG, the frame being 0xa0), RC4 over [+0x10, +0x400) in place
+# (Rc4Crypt); the canary checked (0x204). Unlike 0x36a8, the MAC covers no 0x0712 halfword.
+routine SetSeal @ 0x6828
+  range 0x6828 0x68d4
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x6830
+  calls RngF HmacShaG Rc4Crypt Check204
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6a90)) == 0
+  requires 0x760 <= r1 - h1 && r1 - h1 <= 0x1f00 && BufOK(h1, own, r3, 0x400)
+  frame    0xa0
+  hole     RealAddr(r1 - 0x560), 0x560   # and HmacShaG's stack below the frame
+  buffer   -0x50 0x30   # the stack arguments (0x50, 0x5c), the RC4 key, the canary
+  loadfacts
+  isolate   # batches of cheap goals time out together
+  reveal   RealAddr, LockBit, ValidH1, StackR, InR
+  hint 0x6850 { BufSub(h1, own, r31, 0x400, 0x10, 8); }
+  hint 0x685c { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; }
+  hint 0x6860 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; }
+  hint 0x6864 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; }
+  hint 0x6868 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; }
+  hint 0x686c { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; }
+  hint 0x6870 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; }
+  hint 0x6874 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x6878 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x687c { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x6880 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r31; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; BufSub(h1, own, r31, 0x400, 0, 0x10); assert BufOK(h1, own, r31, 0x10); }
+  hint 0x6890 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x6894 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x6898 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x689c { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x68a0 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x68a4 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x60; }
+  hint 0x68a8 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x60; }
+  hint 0x68ac { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x60; }
+  hint 0x68b0 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x60; }
+  hint 0x68c4 { BufSub(h1, own, r31, 0x400, 0x10, 0x3f0); }
+
+# 0x6760 (settings open): 0x3760 for a 0x400-byte blob r3 (BufOK): RC4 key := HMAC of the stored
+# MAC [+0, +0x10), RC4 over [+0x10, +0x400) in place, the MAC of [+0x10, +0x400) compared with the
+# stored one (0xb480); the canary checked. Returns 1 if they are equal, 0 otherwise.
+routine SetOpen @ 0x6760
+  range 0x6760 0x6820
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x6768
+  calls HmacShaF Rc4Crypt CmpCt Check204
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000
+  requires 0x770 <= r1 - h1 && r1 - h1 <= 0x1f00 && BufOK(h1, own, r3, 0x400)
+  ensures  r3 <= 1
+  frame    0xb0
+  hole     RealAddr(r1 - 0x570), 0x570   # and HmacShaF's stack below the frame
+  buffer   -0x60 0x40   # the stack arguments (0x50, 0x5c), the two MACs, the canary
+  loadfacts
+  isolate   # batches of cheap goals time out together
+  reveal   RealAddr, ValidH1, StackR, InR
+  hint 0x678c { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x60; }
+  hint 0x6790 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x60; }
+  hint 0x6794 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x60; }
+  hint 0x6798 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x60; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x679c { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x60; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x67a0 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x60; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x67a4 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x60; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x67a8 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x60; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x67ac { HoleClear(h1, r1_0, r1 + 0x60, 0x50, 0x30, r1_0 - 0x20, 0x20, 8); HoleClear(h1, r1_0, r1 + 0x60, 0x50, 0x30, r1_0 - 0x18, 0x18, 8); HoleClear(h1, r1_0, r1 + 0x60, 0x50, 0x30, r1_0 - 0x10, 0x10, 8); HoleClear(h1, r1_0, r1 + 0x60, 0x50, 0x30, r1_0 - 0x8, 0x8, 8); FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x60; FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x67c4 { BufSub(h1, own, r31, 0x400, 0x10, 0x3f0); }
+  hint 0x67d4 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x67d8 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x67dc { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x67e0 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x67e4 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; }
+  hint 0x67e8 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; }
+  hint 0x67ec { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; }
+  hint 0x67f0 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; }
+  hint 0x67f4 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x10; FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x70; }

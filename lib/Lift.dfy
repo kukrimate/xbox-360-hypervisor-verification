@@ -81,3 +81,12 @@ lemma RangeSub(h1: bv64, d: bv64, n: bv64, off: bv64, m: bv64)
     else { assert RegStack(h1, lo, n); assert RegStack(h1, lo2, m); }
   }
 }
+
+// a callee's hole [lo, lo + len) below a slot [s, s + m) of the thread's stack, both below r1
+// (lo = r1 - klo, s = r1 - ks): the generated Clear obligation at a call. Pass lo and s as
+// expressions (r1 + K, r1_0 - K), len and m as literals: the spelling of the generated code.
+lemma HoleClear(h1: bv64, r1: bv64, lo: bv64, klo: bv64, len: bv64, s: bv64, ks: bv64, m: bv64)
+  requires ValidH1(h1) && 0x300 <= r1 - h1 && r1 - h1 <= 0x1f00 && klo <= 0x100 && ks <= 0x100
+  requires lo == r1 - klo && s == r1 - ks && 1 <= m && m <= ks && len <= klo && klo - len >= ks
+  ensures Clear(RealAddr(lo), len, RealAddr(s), m)
+{ reveal RealAddr(); assert RealAddr(lo) == RealAddr(r1) - klo && RealAddr(s) == RealAddr(r1) - ks; }

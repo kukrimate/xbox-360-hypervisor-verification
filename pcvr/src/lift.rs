@@ -203,8 +203,16 @@ impl L<'_> {
                     self.emit(j as usize, &written, succ, dynamic)?
                 } else {
                     let tea = self.branch_ea(t)?;
+                    let inside = self.r.ranges.iter().any(|&(lo, hi)| ea_of(lo) <= tea && tea <= ea_of(hi));
+                    let tail = if inside { None } else { self.contracts.values().find(|c| c.entry == tea && self.r.calls.contains(&c.name)) };
                     if self.r.stops.iter().any(|&s| ea_of(s) == tea) {
                         vec![Stmt::Jump(Target::Stop)]
+                    } else if let Some(c) = tail {
+                        // a tail call (`b` to a callee's entry, outside the routine): the callee
+                        // returns through LR, which is this routine's return address: a call
+                        // with ret = LR, then this routine's computed return through LR
+                        *dynamic = true;
+                        vec![Stmt::Call(c.name.clone()), Stmt::Jump(Target::Dyn(Expr::Var(Var::Reg("LR".into()))))]
                     } else {
                         succ.insert(tea);
                         vec![Stmt::Jump(Target::Ea(tea))]

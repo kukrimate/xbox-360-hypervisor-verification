@@ -133,3 +133,59 @@ routine H5b @ 0x6d58
   hint 0x6db0 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
   hint 0x6d68 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
   reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit
+
+# 0x2b70: 1 if the halfword at EA 6 has the bit 0x4000 set and no bit above it (0x8000: FINDINGS
+# D15, any value) and the byte at r2 + 0x1_6620 is below the one at r2 + 0x1_6658; 0 otherwise.
+# Loads only.
+routine SetBump @ 0x2b70
+  range 0x2b70 0x2bb0
+  modifies r3 r10 r11 crall
+  ensures  r3 <= 1
+
+# 0x56 (0x6968, save the settings): if S + 0x18 is nonzero, for a page-aligned kernel buffer r3 of
+# r4 = 0x400 bytes: RMI cleared, the buffer's crypted view (KPage); S + 0x19 := the byte at
+# r2 + 0x1_6620, plus 1 if 0x2b70 says so; S + 0x20 := r5; S copied into the view (memcpy), sealed
+# in place (SetSeal) and copied back (KPageOut); RMI set again. Expected to FAIL at its writes into
+# S only: 0x69ec, 0x6a08 and 0x6a18.
+routine H56 @ 0x6968
+  range 0x6968 0x6a48
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x6970
+  implements Handler
+  calls RmiSet KPage SetBump Memcpy SetSeal KPageOut
+  stops 0x218
+  frame 0x70
+  hint 0x6980 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x69e0 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x69fc { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x6a0c { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x6a1c { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x6a20 { CViewBuf(h1, own, r3, 0x400, 0, 0x400); }
+  hint 0x6a28 { CViewBuf(h1, own, r3, 0x400, 0, 0x400); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit
+
+# 0x55 (0x6a50, load the settings): if the flag 0x20000 at EA 0x30 is clear, sets it (Flags); for a
+# page-aligned kernel buffer r3 of r4 = 0x400 bytes: RMI cleared, the buffer's crypted view (KPage)
+# copied into S (memcpy) and opened in place (SetOpen). If the MAC holds and S + 0x19 is the byte at
+# r2 + 0x1_6620 (then sets the flag 0x200000) or one more with the halfword at EA 6 below 0x8000,
+# and S + 0x20 is r5: clears the bits 0x463 of S + 0x28 and S + 0x30 and returns 0; otherwise S is
+# zeroed (memset), S + 0x28 and S + 0x30 := -1 and the result is 0xc8000043. Then the mirror
+# (0xb138), the view copied back (KPageOut), RMI set again. Expected to FAIL at its writes into S
+# only: the memcpy 0x6ae4, SetOpen 0x6af0 (its blob is S), 0x6b60, the memset 0x6b7c, 0x6b84 and
+# 0x6b88.
+routine H55 @ 0x6a50
+  range 0x6a50 0x6bac
+  range 0xa858 0xa870
+  inline 0xa808 0xa81c 0x6a58
+  implements Handler
+  calls Flags RmiSet KPage Memcpy SetOpen Memset Mirror KPageOut
+  stops 0x218
+  frame 0x80
+  isolate   # each expected failure a definite error (batched, 0x6b84 timed out)
+  hint 0x6a8c { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x6b18 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x6ae0 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x6ae8 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x6b6c { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x6b8c { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit
