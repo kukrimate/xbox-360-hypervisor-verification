@@ -721,7 +721,9 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     let own_internal = if r.implements.is_some() { None } else { Some(&internal) };
     l.extend(header(n, false, r.vector, &f, &written, &sizes, own_internal, &reqs, &posts));
     l.push("{".into());
-    let mut rev: Vec<String> = vec![if vmem { "MemPostV" } else { "MemPost" }.into(), "Mask".into()];  // Mask: the simplifier relies on the mask facts
+    // Mask: the simplifier relies on the mask facts; RangeOK: a `writes` callee's precondition,
+    // a disjunction of the opaque RangeFree and RangeOwnedE (each revealed where needed)
+    let mut rev: Vec<String> = vec![if vmem { "MemPostV" } else { "MemPost" }.into(), "Mask".into(), "RangeOK".into()];
     if lifted {
         rev.extend([format!("{n}_Out"), format!("{n}_Miss"), "Apart".into(), "Clear".into(), "FrameOK".into()]);
         if r.implements.is_some() {

@@ -317,7 +317,7 @@ thread's rely (`Env`):
 dispatcher's state at the handler (r1, r2 and LR as the dispatcher sets them, r13 = HSPRG0, no lock
 held, the boot facts). It must return to `0xb5c` with r1, r13 and LR unchanged, no lock held,
 memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
-- VERIFIED (44 syscalls, 42 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
+- VERIFIED (46 syscalls, 44 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
   `farstubs.pcvs`, `farlocks.pcvs`, with the shared routines of `helpers.pcvs`):
   - 0x00 (HvxGetVersion), 0x03, 0x06, 0x07, 0x0a, 0x0e, 0x31, 0x32, 0x53, 0x58, 0x5a, 0x5c, 0x77:
     no calls;
@@ -342,6 +342,10 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   - 0x0f: under the lock `0x6920`, reads the PTE of a kernel page and its NIB nibble (the page
     table at RA 0x168_01f5_0000, SOFTWARE.md; the values left arbitrary, `havoc`) and returns them
     combined; its callee 0x29838, which writes into the caller's frame, is inlined;
+  - 0x40: encrypts one 16-byte block from the kernel's buffer to the kernel's buffer with AES-128
+    under a key in the key area (AesKey, AesBlock, A11; the context and block in its frame);
+  - 0x2f (HvxDvdAuthClearDiscAuthInfo): under the DVD lock `0x6e50`, clears the DVD state (owned
+    cells, §5.5), 0x270 bytes of it by memset into owned cells;
   - 0x1b (HvxAbandonImageLoad): under the paging lock `0x6920`, clears the state byte D+0x34 of
     region descriptor r3 < 2 (an owned cell, §5.5);
   - 0x6d: AES-128 in counter mode over a kernel page (256 blocks), with the key r3 < 0x10 of the
@@ -352,14 +356,15 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
 - FAILS: 0x5d (HvxSetProtectedFlag, `0x6dd8`), at the store `0x6e1c` only (FINDINGS.md D5, the
   protected word written before the lock is taken). The rest of the handler verifies, including the
   stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
-- ASSUMED (the dispatcher's result depends on them): the other 75 distinct targets of the table.
+- ASSUMED (the dispatcher's result depends on them): the other 73 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
-  0x3c-0x3f (0x5348 writes a key into a buffer in the handler's frame, which `buffer` now allows,
-  but it and the handlers call the far crypto routines `0xb380`, `0xb388` and `0xb458`, which need
-  assumed contracts, A11); 0x57, 0x59, 0x5b and others (stores
-  through pointers the HV sets at run time, e.g. at r2 + 0x1_6628, of which nothing is known
-  yet), and 0x4e (zeroes the key area through such a pointer); 0x2f and the DVD family 0x2a-0x2e
-  (the cells their lock `0x6e50` protects: they also write r2 + 0x1_000c-0x1_001f); 0x20 (writes
+  0x3c-0x3f (0x5348 writes a key into a buffer in the handler's frame, which `buffer` allows; it
+  needs a contract, and the handlers call the far crypto routine `0xb458` (0x23060), which needs
+  an assumed contract, A11); 0x57, 0x59, 0x5b, 0x6a-0x6c and others (stores
+  into the key area at 0x76_01ee_0000 through the pointers boot writes at r2 + 0x1_63c0..0x1_6660,
+  §5.5: the census finds most of it written with no lock, an open policy question; the key table
+  is under 0x6668, and 0x6a/0x6b need crypto contracts), and 0x4e (zeroes 0x4000 bytes of it); the DVD family 0x2a-0x2e (a contract for the conditional acquire `0x25970`, and the crypto routines
+  they call); 0x20 (writes
   the tables at r2 + 0x1_0130 and 0x1_0330 under the lock `0x62c0`, which the protection map does
   not list); the routine `0x3830` that several handlers call (writes through the boot-fact
   pointer, RA 0x164_01f1_8610, under the lock `0x665c`, not listed either); 0x33 (passes the key area to `0x4_0002_0060`);
@@ -506,19 +511,22 @@ writers need that invariant's preservation (G2), not only G1.
 |---|---|---|
 | 0x102_0001_6ba0-0x6e50 | 0x6e50 (0x2000) | user, 2026-11-30 (the DVD-authentication state) |
 | 0x164_01f1_8678-8680 | 0x62c4 (0x2) | user, 2026-11-30 |
+| 0x102_0001_000c-0x0020 | 0x6e50 (0x2000) | the DVD state written with 0x1_6e10/0x1_6e14 (already cells of 0x6e50) by `0x25138` and `0x25a18`, under 0x6e50 (taken directly, or kept by the conditional acquire `0x25970`); the one unlocked writer `0x26828` has no caller (initialisation). Added 2026-12-03 for 0x2f. |
 | 0x102_0001_66b4, 0x102_0001_66ec (bytes) | 0x6920 (0x80) | D+0x34 of the two region descriptors (§4.3 calls them monitor invariants of the paging lock 0x6920; JD/JA do not constrain +0x34); the only writer, `0x2a0fc` (0x1b), holds 0x6920. Added 2026-12-03 for 0x1b. |
 
 Not added, with the reason:
 - r2 + 0x1_0130 and 0x1_0330 (written by 0x20 under 0x62c0): 0x1_0330/0x1_0340 are JR's roots
   (`RootAddr`), so their writers need J's preservation (G2);
 - the PTE and NIB tables (0x1c, 0x4b): J;
-- r2 + 0x1_000c-0x1_001f (the DVD family): its writers (`0x25138`, `0x25a18`, 0x2e's `0x27c68`)
-  store it with 0x1_6e10/0x1_6e14, already cells of 0x6e50, and do so holding 0x6e50 through the
-  conditional acquire `0x25970` (it returns 1 still holding the lock; `0x25a18` releases it); the
-  one unlocked writer, `0x26828`, has no caller in the image (initialisation). To be added with the
-  DVD family's contracts (the conditional acquire, and memset into owned cells), not before.
-  (An earlier note read `0x25a18`'s release without a matching acquire as a lock imbalance: wrong,
-  every caller takes the lock through `0x25970`.)
+- (the DVD state r2 + 0x1_000c-0x1_001f is now in the table above. An earlier note read
+  `0x25a18`'s release without a matching acquire as a lock imbalance: wrong, every caller takes
+  the lock through the conditional acquire `0x25970`, which returns 1 still holding it.)
+
+A callee given a range (`writes D, N`: memset) may store to free memory or to cells of a lock the
+caller holds: its precondition is `RangeOK(h1, own, D, N)`, `RangeFree` or `RangeOwnedE` (D below
+2^40 and [RealAddr(D), + N) inside one interval of `OwnedRange`, the map's intervals). The lemma
+`RangeStoreOwned` proves each byte of such a range an `OwnedCell`, so `OwnedRange` can only be
+smaller than the map, never larger.
 - the key area at 0x76_01ee_0000 (RA 0x176_01ee_0000, 64 KB, returned by `0x270`): the pointers to
   it at r2 + 0x1_63c0 (+0), 0x1_6398 (+0x4000), 0x1_6628 (+0xf800), 0x1_6630 (+0xfd80) and 0x1_6660
   (+0xfc00, the key table) are written only by the one-time init `0x3100` (reached from the boot
@@ -526,9 +534,17 @@ Not added, with the reason:
   §4.8, to be added to `Boot`/`BootFacts` with the first handler that stores through them. The
   key table's slots [+0xfc00, +0xfd00) are written under the lock 0x6668 by 0x6a (a key decrypted
   under key-encryption key 0x10 + r4), but 0x38 (`0x7d6c`) clears [+0xfd80, +0xfe00) without it.
-  Census so far (2026-12-03): the users of 0x1_6628 (+0xf800) stay in [+0xf800, +0xfc00) (0x400-byte
-  memset/memcpy, offsets 0x18-0x30: `0x68d8`, `0x6968`, `0x6a50`, `0x7698`; `0x27f08`, `0x28a78`,
-  `0x28c40`, `0x2e4c0` not read to the end); the users of 0x1_6660 all hold 0x6668; the ~20
-  functions holding the base 0x1_63c0 itself (e.g. `0x3b10`, which 0x38 calls with a pointer into
-  the table) are not read yet. Until they are, no owned cells in the area, and 0x6a-0x6c stay
-  assumed.
+  Census (2026-12-03, every load of the five pointers, plus 0x38's `addi r30,r11,0x63c0` route
+  at 0x7afc/0x7b20; spot-checked at 0x30cb8-0x30cf8 and 0x6924):
+  - the key table [B+0xfc00, B+0xfd40) is written only under 0x6668: 0x6a (AES-CTR output by
+    `0xb378` at 0x30b50, 16 bytes at +0x10k, k < 16) and 0x6b (`stb` at 0x30ce8, B+0xfd00 + 0x10k,
+    k < 4). It qualifies as cells of 0x6668; to be added with the first of them verified (both
+    need crypto contracts not yet read: AES-CTR `0xb378`; `0xb3c0`, `0xb3f8`, `0xb498`, `0xb448`);
+  - everything else written is written with no lock by some syscall: the slots [B+0x18, B+0x4000)
+    (0x38: memset/memcpy at 0x7ca0/0x7cb4; 0x33 and 0x30 under 0x6a90/0x6a98), [B+0x4000,
+    B+0x8000) (0x4e, 0x4f, 0x51), [B+0xf800, B+0xfc00) (0x54-0x57, 0x59, 0x5b; 0x30 under 0x6a98)
+    and [B+0xfd80, B+0xfe00) (0x38). No lock covers them, so none are owned cells, and the
+    handlers writing them stay assumed: under the lock discipline (§5.1, 4) each such range is a
+    finding unless it goes on the lockless allow-list, which is the user's decision (open).
+  Every write is bounded by a constant (slot tables at r2 + 0x1_0e48/0x0ec0 and 0x1_0fa4/0x0fc0,
+  index checks); none is unbounded.

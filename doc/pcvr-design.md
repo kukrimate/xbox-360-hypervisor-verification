@@ -671,6 +671,10 @@ function returns to the dispatcher.
   assumption; the generated file says ASSUMED. `Kept` constrains only this thread's stack, so the
   hole must cover the stack bytes the code writes (memcpy's save of d at r1 - 8), and the stores
   elsewhere must be on free memory (`RangeFree` of the destination, below real address 2^40).
+- **A range given to a callee** (`writes D, N`, memset): its precondition is `RangeOK(h1, own, D,
+  N)`, free memory or an interval of cells of a lock the caller holds (`OwnedRange`, SPEC §5.5);
+  `RangeStore` proves each store of the callee from either case. `RangeOK` is revealed in every
+  routine (its two disjuncts stay hidden), so a caller proves whichever it has.
 - **Registers a callee restores** (`saves`, `ensures x == x_0`) keep their value in the stack
   analysis across the call, so a caller of `Far` (0x69) still knows r1 after it.
 - **Callees with their own frames, inlined** (0x0f): a callee that writes its result into the
@@ -706,6 +710,18 @@ A callee that writes its stack below r1 and a buffer above it (SHA: `[r1 - 0x400
 the two ranges, so sound to assume); the caller's slots lie above the buffer, outside it. A
 contract with two separate holes (a havoc of the second range before the call) is not needed so
 far.
+
+**Where it stops: 0x3c-0x3f (tried 2026-12-03, not adopted).** With 0x5348 inlined into 0x3c, two
+callees break the one-hole rule. AesBlock (in 0x5348) encrypts the key in place in 0x3c's frame, so
+its one hole runs from its own stack up past 0x5348's saved r31/LR, lifted slots between the two
+ranges; and HmacSha (0xb458 -> 0x23060, read: stack 0x4c0, and min(len, 0x14) bytes to an `out`
+passed on the stack at r1 + 0x50/0x5c) has a stack hole that covers those slots after 0x5348 has
+returned, when they are dead. Both are sound to reject. The remedies, each a design change to agree
+first: a contract with two holes (the havoc above), and `N_Miss` over the live slots only. A
+contract that reads its stack arguments also needs `stackargs K N` (its `requires` may read [r1 +
+K, + N) by `Load(mem, ...)`; each call asserts those bytes miss each lifted slot); a patch with it,
+untested by a verified handler, is kept outside the repo. 0x41 and 0x42 call HmacSha too, but
+need RC4 (0xb4b0/0xb4b8) and RSA (0xb3d8) contracts besides.
 
 ## What `pcv.py` features carry over
 

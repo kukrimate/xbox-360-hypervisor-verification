@@ -181,3 +181,25 @@ routine H3a @ 0x50d8
   buffer -0x30 0x14
   hint 0x517c reveal RangeFree();
   reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR
+
+# 0x40: encrypts one 16-byte block with AES-128 under the key at offset 0xe0 of the key area (the
+# pointer at r2 + 0x1_63c0, written once at boot, SPEC §5.5; AesKey only reads it): copies the
+# block from the kernel's buffer r3 (KBuf, r4 >= 0x10) into its frame, expands the key into a
+# context in its frame (AesKey, A11), encrypts in place (AesBlock, A11) and copies the block to the
+# kernel's buffer r5 (KBuf, r6 >= 0x10). The context and the block are buffers.
+routine H40 @ 0x5a20
+  range 0x5a20 0x5b34
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x5a28
+  implements Handler
+  calls Check204 KBuf AesKey AesBlock
+  frame 0x1f0
+  buffer -0x1a0 0x160
+  buffer -0x40 0x10
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR
+loop 0x5aa4   # the block from the kernel's buffer into the frame: CTR bytes left
+  invariant r1 == r1_0 - 0x1f0 && 1 <= CTR && CTR <= 0x10 && r10 == r1_0 - 0x40 + 0x10 - CTR
+  invariant r31 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r31 & 0x3fff_ffff) + CTR <= 0x2000_0000
+loop 0x5aec   # the block to the kernel's buffer r30: CTR bytes left
+  invariant r1 == r1_0 - 0x1f0 && 1 <= CTR && CTR <= 0x10 && r10 == r1_0 - 0x40 + 0x10 - CTR
+  invariant r30 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r30 & 0x3fff_ffff) + CTR <= 0x2000_0000

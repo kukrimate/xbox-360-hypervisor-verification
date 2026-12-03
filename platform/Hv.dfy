@@ -57,7 +57,16 @@ predicate OwnedCell(o: bv16, a: bv64) {
   (o & 0x2 != 0 && 0x164_01f1_8678 <= a && a < 0x164_01f1_8680) ||
   // the state bytes D+0x34 of the two region descriptors (r2 + 0x1_6680 + 0x38·i), under the
   // paging lock 0x6920 (SPEC §4.3; their only writer, 0x2a0fc, holds it: doc/SPEC.md §5.4)
-  (o & 0x80 != 0 && (a == 0x102_0001_66b4 || a == 0x102_0001_66ec))
+  (o & 0x80 != 0 && (a == 0x102_0001_66b4 || a == 0x102_0001_66ec)) ||
+  // the DVD state at r2 + 0x1_000c-0x1_001f, written with 0x1_6e10/0x1_6e14 under 0x6e50 (SPEC §5.5)
+  (o & 0x2000 != 0 && 0x102_0001_000c <= a && a < 0x102_0001_0020)
+}
+// an interval of owned cells [lo, lo + n), for stores by a callee given the range (`writes`):
+// each byte is an OwnedCell (proved by RangeStoreOwned), so the list may only be smaller than OwnedCell's
+predicate OwnedRange(o: bv16, lo: bv64, n: bv64) {
+  (o & 0x2000 != 0 && 0x102_0001_6ba0 <= lo && lo <= 0x102_0001_6e50 && n <= 0x102_0001_6e50 - lo) ||
+  (o & 0x2000 != 0 && 0x102_0001_000c <= lo && lo <= 0x102_0001_0020 && n <= 0x102_0001_0020 - lo) ||
+  (o & 0x2 != 0 && 0x164_01f1_8678 <= lo && lo <= 0x164_01f1_8680 && n <= 0x164_01f1_8680 - lo)
 }
 // inRanges (ownedRanges o) a
 predicate OwnedR(o: bv16, a: bv64) {
@@ -264,7 +273,7 @@ lemma RangeByte(h1: bv64, d: bv64, n: bv64, j: bv64, pc: bv64, own: bv16)
 }
 lemma AddLt(a: bv64, c: bv64, n: bv64, sz: bv64)
   requires a < n && c < sz && sz <= n - a ensures a + c < n {}
-lemma {:isolate_assertions} RangeStore(h1: bv64, d: bv64, n: bv64, ea: bv64, sz: bv64, pc: bv64, own: bv16)
+lemma {:isolate_assertions} RangeStoreFree(h1: bv64, d: bv64, n: bv64, ea: bv64, sz: bv64, pc: bv64, own: bv16)
   requires ValidH1(h1) && RangeFree(h1, d, n) && n < 0x1_0000_0000 && ea - d < n && sz <= n - (ea - d)
   ensures StoreOK(h1, pc, own, RealAddr(d), n, RealAddr(ea), sz)
 {
@@ -280,6 +289,37 @@ lemma {:isolate_assertions} RangeStore(h1: bv64, d: bv64, n: bv64, ea: bv64, sz:
     assert lo + j == b;
     RangeByte(h1, d, n, j, pc, own);
   }
+}
+// a range a callee may store to (`writes D, N`): free memory, or cells this thread owns
+predicate RangeOwnedE(own: bv16, d: bv64, n: bv64) {
+  d <= 0x100_0000_0000 && n <= 0x100_0000_0000 - d && OwnedRange(own, RealAddr(d), n)
+}
+predicate RangeOK(h1: bv64, own: bv16, d: bv64, n: bv64) { RangeFree(h1, d, n) || RangeOwnedE(own, d, n) }
+lemma {:isolate_assertions} RangeStoreOwned(h1: bv64, d: bv64, n: bv64, ea: bv64, sz: bv64, pc: bv64, own: bv16)
+  requires ValidH1(h1) && RangeOwnedE(own, d, n) && ea - d < n && sz <= n - (ea - d)
+  ensures StoreOK(h1, pc, own, RealAddr(d), n, RealAddr(ea), sz)
+{
+  reveal StoreOK();
+  var lo := RealAddr(d); var x := RealAddr(ea);
+  assert lo == d + 0x100_0000_0000;
+  assert ea < 0x100_0000_0000;
+  assert x == ea + 0x100_0000_0000;
+  forall b: bv64 | b - x < sz
+    ensures InHole(h1, lo, n, b) && StoreT(h1, pc, own, b)
+  {
+    var j := (ea - d) + (b - x);
+    AddLt(ea - d, b - x, n, sz);
+    assert b == lo + j;
+    assert OwnedCell(own, b);
+    assert !StackR(h1, b);
+  }
+}
+lemma RangeStore(h1: bv64, d: bv64, n: bv64, ea: bv64, sz: bv64, pc: bv64, own: bv16)
+  requires ValidH1(h1) && RangeOK(h1, own, d, n) && n < 0x1_0000_0000 && ea - d < n && sz <= n - (ea - d)
+  ensures StoreOK(h1, pc, own, RealAddr(d), n, RealAddr(ea), sz)
+{
+  if RangeFree(h1, d, n) { RangeStoreFree(h1, d, n, ea, sz, pc, own); }
+  else { RangeStoreOwned(h1, d, n, ea, sz, pc, own); }
 }
 
 // the acquire's stwcx. (0x1bc) and the release's stw (0x1e8) to an aligned lock word: allowed,

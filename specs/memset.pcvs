@@ -3,7 +3,7 @@
 routine Memset @ 0xad20
   range 0xad20 0xadbc
   modifies r0 r4 r5 r6 CTR cr0
-  writes   r3, r5          # stores only in [d, d + n); implies RangeFree(h1, d, n), n < 2^32
+  writes   r3, r5          # stores only in [d, d + n); requires RangeOK(h1, own, d, n), n < 2^32
 loop 0xad3c
   invariant r6 + r5 == r3_0 + r5_0 && CTR == r5 + 1 && r5 <= r5_0
 loop 0xad58                # remaining bytes: 16 * CTR + (r5 & 15)

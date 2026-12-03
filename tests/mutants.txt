@@ -278,3 +278,21 @@ spec: farlocks.pcvs
 old: routine H6d @ 0xb2b8
 new: routine H6d @ 0xb2b8\n  check 0x30fc8 false
 expect: 0x600030fc8~check
+--
+name: vacuity: 0x2f clears the DVD state (returns from memset into owned cells)
+spec: farlocks.pcvs
+old: routine H2f @ 0xb1a0
+new: routine H2f @ 0xb1a0\n  check 0x25198 false
+expect: 0x400025198~check
+--
+name: vacuity: 0x40 encrypts a block (after the copy out)
+spec: handlers.pcvs
+old: routine H40 @ 0x5a20
+new: routine H40 @ 0x5a20\n  check 0x5b00 false
+expect: 0x5b00~check
+--
+name: 0x40 without its buffers (the frame lifted whole; the block copied into it by bytes)
+spec: handlers.pcvs
+old:   buffer -0x1a0 0x160\n  buffer -0x40 0x10\n
+new:   # (no buffers)\n
+expect: 0x5aac~H40_Out

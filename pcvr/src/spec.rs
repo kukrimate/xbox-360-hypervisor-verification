@@ -174,7 +174,8 @@ pub fn parse(path: &str) -> Res<Vec<Routine>> {
             "writes" => {
                 let (d, n) = pair(rest)?;
                 r.hole = Some((format!("RealAddr({d})"), n.clone()));
-                r.requires.push(format!("RangeFree(h1, {d}, {n}) && {n} < 0x1_0000_0000"));
+                // free memory, or cells of a lock the caller holds (RangeOK, platform/Hv.dfy)
+                r.requires.push(format!("RangeOK(h1, own, {d}, {n}) && {n} < 0x1_0000_0000"));
                 r.writes = Some((d, n));
             }
             "hint" => {
