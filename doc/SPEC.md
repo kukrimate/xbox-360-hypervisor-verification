@@ -149,8 +149,9 @@ Goals, for every reachable state and every thread:
   only in caching-inhibited storage, Handbook §4.2.8.2, §9.5.8; the values at runtime are not
   known to the project); (b) no data address compare (ACCR) match occurs while the HV runs. hv.bin
   writes LPCR[RMI] in one place, `0x384` (0x3d): it clears it around the AES of buffers whose real
-  address has bit 40 and sets it to 1 afterwards, so 1 is likely its steady value; whether that
-  agrees with (a) is a question to the user (2026-12-03). The `Handler` contract lets a handler
+  address has bit 40 and sets it to 1 afterwards, so 1 is likely its steady value. The bit is
+  LPCR[RMI] *(user, 2026-12-03)*: with RMI = 1, (a) holds only for accesses that HID6[RMSC] leaves
+  cacheable, which stays to be verified with (a). The `Handler` contract lets a handler
   change LPCR bit 62 only.
 - **A15 the translator** (`pcvr/`, [pcvr-design.md](pcvr-design.md)): if the Dafny method pcvr
   generates for a routine verifies, the routine satisfies its spec.

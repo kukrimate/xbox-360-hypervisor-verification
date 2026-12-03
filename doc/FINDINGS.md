@@ -92,7 +92,7 @@ below 0x2d's window; deep crypto frames may reach 0x2a's), and so the severity. 
 gate (`0x25808`-`0x2582c`: r4 = 0 and the header flags at 0x30).
 
 ## D9: lockless key-area writes race with their users (key recovery)
-The key area B (r2 + 0x1_62d0 points to it; §5.5 census) is written without a lock by 0x38, 0x4e,
+The key area B (r2 + 0x1_63c0 points to it; SPEC §5.5 census) is written without a lock by 0x38, 0x4e,
 0x4f, 0x51, 0x54-0x57, 0x59 and 0x5b, while other handlers use it, also without a lock.
 - **Derived keys, verified 2026-12-03.** 0x38 (`0x7a90`) derives keys 0xe0-0xe7 into the 0x80
   bytes at `*(r2 + 0x1_6630)` (= B + 0xfd80; call `0x7d4c`) and its sub-op 0xf0 clears them with
@@ -170,6 +170,74 @@ details). The slot size 0x390 = 56·0x10 +
 16 fits h = 0x10 exactly, so the code assumes key[0] = 0x20 and never checks it. Consequence for
 the proofs: 0x6b's RSA call needs key[0] ≤ 0x21 and cannot be proven without an assumption
 about the contents of key 0x103/0x104 that the code does not maintain.
+
+## D13: a sealed Ex key vault of chosen content (0x4f/0x50 race), then D12 at every boot
+The Ex vault V = B + 0x4000 (0x4000 bytes; key ids 0x100-0x10d, slot V + 0x18 + off, the RSA keys
+0x103/0x104 at V + 0xa18/+0xda8). Sealing (`0x36a8`): 8 random bytes at [0x10, 0x18), MAC =
+HMAC(key at EA 0x20; [0x10, 0x4000) ‖ 0x0712) at [0, 0x10), then RC4 over [0x10, 0x4000) under
+HMAC(MAC); opening (`0x3760`) reverses it and compares. State bit 0x100 of the flag word at EA 0x30
+("vault present") is set once (0x4e `0x6298`, 0x4f `0x6388`, on both of 0x4f's exits) and never
+cleared. Verified 2026-12-03 (the instructions named):
+- 0x4f (`0x62c0`) tests 0x2, 0x100 clear, 0x1 without a lock (`0x62cc`-`0x62fc`), then copies the
+  kernel's 0x4000 bytes into V (memcpy `0x6354`) and only then opens them in place (`0x635c`: a
+  16-byte HMAC, RC4 at `0x37cc`). Until RC4 reaches a byte, V holds the kernel's plaintext there.
+- 0x50 (`0x63c0`) tests 0x2, 0x100 set, 0x1 without a lock (`0x63d0`-`0x6400`), copies V as it is
+  (`0x6454`) and seals the copy with a fresh MAC (`0x645c`).
+So: T1 runs 0x4f(P) and passes its test; T2 runs 0x4e (or a 0x4f with garbage) to completion,
+setting 0x100; T1 copies P into V; T3's 0x50 copies V before T1's RC4 reaches the slots it wants
+(+0xa18 is reached after ~0xa00 bytes of RC4) and returns a valid blob whose 0x103/0x104 (and
+0x105-0x108, which 0x51 gives only to privilege 8) are the kernel's. One attempt per boot (0x100 is
+set-once); T1's 0x398/0x3280 page copy before its memcpy widens the window for T2. Every later boot
+then loads the blob sequentially by 0x4f, and 0x6b (no flag test, `0x30b70`) runs D12 with the
+chosen key[0]: a hypervisor compromise from one won race. Timing not measured.
+Reported by the analysis, checked only in part: D9 (3) (0x3b's RSA re-reads key[0] after its check)
+is a real TOCTOU with 0x4f's window, 0x4e's memset and 0x51 as writers.
+
+## D14: 0x50 puts the plaintext Ex vault into kernel memory (crypted view)
+0x50 makes the kernel's buffer a crypted (selector 3) view with 10 random bits of whitening
+(`0x3280`: RNG `0x32f4`, bits 39:30, page copy `0xe14`), copies the plaintext V there (`0x6454`)
+and seals it in place (`0x645c`, RC4 at `0x374c`); V includes 0x103/0x104, which 0x52 refuses to
+export. Under the memory model crypted memory is never secret and the kernel may install crypted
+translations with any w (J), so for the duration of the seal the vault's secrets sit in memory the
+kernel can read through its own alias of the same (w, PA) (1 in 1024 per guess, unlimited
+retries), or write (a sealed blob of chosen content without D13's race). Verified: the code path.
+Open *(question to the user)*: whether another thread's crypted alias of the same (w, PA) sees the
+data in that window (cache and alias behaviour). The same buffer handling (`0x3280`/`0x3358`)
+serves 0x36, 0x4f, 0x55 and 0x56; it accepts any PA in [0x4_0000, 0x2000_0000), also PAs of hashed
+HV data (reported, not checked: a sealed write-back over them).
+
+## D15: the security-settings blob: chosen content sealed (0x55/0x56 race), and replay
+S = B + 0xf800 (0x400 bytes): +0x18 valid, +0x19 update sequence, +0x1c/+0x1e DVD table versions,
++0x20 a kernel token, +0x28 detected, +0x30 activated, +0x38 stat counters; sealed as V (`0x6828`,
+opened by `0x6760`). Verified 2026-12-03:
+- **Chosen content, a race.** 0x55 (`0x6a50`) copies the kernel's 0x400 bytes into S (`0x6ae4`)
+  and then opens them in place (`0x6af0`: a 16-byte HMAC, RC4 from `0x67c4`); 0x56 (`0x6968`) tests
+  only S + 0x18 (`0x6984`, which the kernel's bytes supply), sets +0x19 and +0x20, copies S as it is
+  (`0x6a20`) and seals it (`0x6a28`). A 0x56 during a 0x55's window returns a valid blob of the
+  kernel's settings (detected 0, any activated, any DVD versions) with the current sequence, which
+  every later boot loads. D9 (2)'s rollback by 0x56 between 0x55's checks is real, but its window is
+  the HMAC (0x56's +0x19 store must land before `0x6b00`), not `0x6b00`-`0x6b3c`.
+- **Replay, sequential.** 0x55 accepts a blob if its MAC holds, its counter is the update sequence
+  (or seq + 1, `0x6b00`-`0x6b38`) and +0x20 equals the kernel's r5 (`0x6b3c`): any blob sealed under
+  the current sequence loads again later. With no monotonic store but the fuses this may be the
+  design; it rolls back detected, activated, the stats and the DVD versions.
+- Observations, not judged: 0x59 (`0x6ce8`) stores activated whole (0x57 only ORs into detected);
+  0x54 (`0x6924`) wipes S whenever not (flag 0x8000 and not flag 0x4), repeatably *(the meaning of
+  0x8000 is a question to the user)*. Reported, not checked: 0x76 sub-op 4 (`0x28c40`, lock 0x6ae0)
+  reads S's versions and detected during a 0x55 window, unauthenticated.
+
+## D16 (suspected): a lockless derived key gives an AES oracle (key 0x47)
+0x38 sub-op 0x47 (`0x3980`, gates F & 2, F & 1 only, reported) writes AES(K, x), K the HV key at
+r2 + 0x1_6510 and x 16 kernel bytes, into the key cell r2 + 0x1_6600 without a lock (`0x39c8`-
+`0x39e0`); the AES block stores its output as four words, last first (`0x243f0`-`0x24498`,
+verified). 0x3d/0x3e fetch that key byte by byte without a lock (D9). As D9: a fetch racing a write
+mixes known old words with new ones, so 4 unknown bytes per tear, recovered by brute force; the
+next write lands over a known value: an unlimited AES_K encryption oracle. Open: what K protects
+(0x3b10's derived keys, 0x41's copy at `0x5bdc`).
+
+The key vault proper (B + 0x18 .. B + 0x4000, ids < 0x4a) is not affected in this way: every write
+there needs flag 0x4, set only by 0x35 after an RSA-checked reply to a per-boot challenge
+(reported by the analysis of 2026-12-03, not yet checked by me).
 
 ## Decisions (user)
 - JP and JH stay invariants; D2 and D4 are their known violations.
