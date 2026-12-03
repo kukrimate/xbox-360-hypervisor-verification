@@ -201,8 +201,14 @@ export. Under the memory model crypted memory is never secret and the kernel may
 translations with any w (J), so for the duration of the seal the vault's secrets sit in memory the
 kernel can read through its own alias of the same (w, PA) (1 in 1024 per guess, unlimited
 retries), or write (a sealed blob of chosen content without D13's race). Verified: the code path.
-Open *(question to the user)*: whether another thread's crypted alias of the same (w, PA) sees the
-data in that window (cache and alias behaviour). The same buffer handling (`0x3280`/`0x3358`)
+Confirmed by the user 2026-12-03: the crypted pathway's encryption is a pure function of (w, PA,
+data) and coherent within one (w) window (only other pathways or whitenings are incoherent), so a
+kernel thread with a crypted translation of the same (w, PA) reads and writes the plaintext during
+the seal. Consequences: (a) every Ex-vault secret leaks, including the RSA private keys
+0x103/0x104 that 0x52 never exports; (b) writing chosen 0x103/0x104 between the copy (`0x6454`) and
+the seal's MAC (`0x3708`) yields a valid blob of chosen content, then D12 at the next boot as in
+D13, but with no once-per-boot limit: 0x50 can be repeated without bound. Both need only a race of
+the kernel's own two threads against one 0x50 and a guess of 10 bits. The same buffer handling (`0x3280`/`0x3358`)
 serves 0x36, 0x4f, 0x55 and 0x56; it accepts any PA in [0x4_0000, 0x2000_0000), also PAs of hashed
 HV data (reported, not checked: a sealed write-back over them).
 
@@ -222,8 +228,9 @@ opened by `0x6760`). Verified 2026-12-03:
   the current sequence loads again later. With no monotonic store but the fuses this may be the
   design; it rolls back detected, activated, the stats and the DVD versions.
 - Observations, not judged: 0x59 (`0x6ce8`) stores activated whole (0x57 only ORs into detected);
-  0x54 (`0x6924`) wipes S whenever not (flag 0x8000 and not flag 0x4), repeatably *(the meaning of
-  0x8000 is a question to the user)*. Reported, not checked: 0x76 sub-op 4 (`0x28c40`, lock 0x6ae0)
+  0x54 (`0x6924`) wipes S whenever not (flag 0x8000 and not flag 0x4), repeatably. The meaning of
+  0x8000 (perhaps set by the bootloader) is unknown; worst case *(user)*: it is clear, so the
+  kernel resets detected and activated at will, sequentially, and 0x56 then seals the reset. Reported, not checked: 0x76 sub-op 4 (`0x28c40`, lock 0x6ae0)
   reads S's versions and detected during a 0x55 window, unauthenticated.
 
 ## D16 (suspected): a lockless derived key gives an AES oracle (key 0x47)
