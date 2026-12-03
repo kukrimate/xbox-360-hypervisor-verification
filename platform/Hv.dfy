@@ -63,7 +63,10 @@ predicate OwnedCell(o: bv16, a: bv64) {
   // the DVD state at r2 + 0x1_000c-0x1_001f, written with 0x1_6e10/0x1_6e14 under 0x6e50 (SPEC §5.5)
   (o & 0x2000 != 0 && 0x102_0001_000c <= a && a < 0x102_0001_0020) ||
   // the key table [B + 0xfc00, B + 0xfd40), B = 0x76_01ee_0000, written only under 0x6668 (SPEC §5.5)
-  (o & 0x40 != 0 && 0x176_01ee_fc00 <= a && a < 0x176_01ee_fd40)
+  (o & 0x40 != 0 && 0x176_01ee_fc00 <= a && a < 0x176_01ee_fd40) ||
+  // the A words of the two user contexts (r2 + 0x1_0338/0x1_0348, 8 bytes each, after the roots),
+  // written only by 0x1f and 0x20 under 0x62c0 (SPEC §5.5)
+  (o & 0x1 != 0 && (InR(a, 0x102_0001_0338, 0x102_0001_0340) || InR(a, 0x102_0001_0348, 0x102_0001_0350)))
 }
 // an interval of owned cells [lo, lo + n), for stores by a callee given the range (`writes`):
 // each byte is an OwnedCell (proved by RangeStoreOwned), so the list may only be smaller than OwnedCell's
@@ -118,7 +121,9 @@ predicate StoreT(h1: bv64, pc: bv64, o: bv16, a: bv64) {
   FreeStoreT(h1, a) || (LockWord(a) && (pc == 0x1bc || pc == 0x1e8)) || OwnedCell(o, a)
 }
 
-// ---- J and JR (kept opaque: no routine here touches them; Spec.lean keeps them folded too) ----
+// ---- J, JR, JS: the per-store invariants of SPEC §4.2, 4.6, 4.7 (opaque) ----
+// A plain store (StoreOK) never touches their cells (StoreTNotV), so it keeps them; a store to one
+// of their cells is a value-checked store (StoreV, under the cell's lock), checked at the store.
 predicate PteAddr(a: bv64) { a & !0x7ffc == 0x168_01f5_0000 }
 predicate InK(w: bv64, page: bv64) { w == 0x62 && page == 0x1b }
 predicate Jpte(e: bv32) {
@@ -130,6 +135,31 @@ opaque ghost predicate J(m: Mem) { forall a :: PteAddr(a) ==> Jpte(Load(m, a, 4)
 predicate RootAddr(a: bv64) { a == 0x102_0001_0330 || a == 0x102_0001_0340 }
 predicate JRroot(r: bv64) { r == 0 || r & !0x1fff_f000 == 0x8000_0000_0000_0000 }
 opaque ghost predicate JR(m: Mem) { forall a :: RootAddr(a) ==> JRroot(Load(m, a, 8)) }
+// the SLB tables: 2 x 32 doublewords at RA 0x102_0001_0130 (r2 + 0x1_0130 + 0x100·c); JS: bits
+// 15:12 of doubleword k are k mod 16 (SPEC §4.6)
+predicate SlbAddr(a: bv64) { a - 0x102_0001_0130 < 0x200 && a & 7 == 0 }
+predicate JSent(a: bv64, e: bv64) { (e >> 12) & 0xf == ((a - 0x102_0001_0130) >> 3) & 0xf }
+opaque ghost predicate JS(m: Mem) { forall a :: SlbAddr(a) ==> JSent(a, Load(m, a, 8)) }
+// the bytes of the cells J, JR and JS constrain: the PTE table, the SLB tables, the two roots
+predicate VByte(b: bv64) {
+  b & !0x7fff == 0x168_01f5_0000 || b - 0x102_0001_0130 < 0x200 ||
+  b - 0x102_0001_0330 < 8 || b - 0x102_0001_0340 < 8
+}
+// the guarantee's plain cells are none of them
+lemma StoreTNotV(h1: bv64, pc: bv64, o: bv16, b: bv64)
+  requires ValidH1(h1) && StoreT(h1, pc, o, b) ensures !VByte(b)
+{}
+// nor are they stable, boot or stack cells
+lemma VByteHole(h1: bv64, lo: bv64, len: bv64, b: bv64)
+  requires ValidH1(h1) && VByte(b) ensures InHole(h1, lo, len, b) && !StackR(h1, b)
+{}
+// a value-checked store: one PTE word under the paging lock 0x6920 (bit 0x80), one root or SLB
+// doubleword under 0x62c0 (bit 0x1), with a value that keeps the cell's invariant
+predicate StoreV(own: bv16, a: bv64, szb: bv64, v: bv64) {
+  (szb == 4 && PteAddr(a) && own & 0x80 != 0 && Jpte((v & 0xffff_ffff) as bv32)) ||
+  (szb == 8 && RootAddr(a) && own & 0x1 != 0 && JRroot(v)) ||
+  (szb == 8 && SlbAddr(a) && own & 0x1 != 0 && JSent(a, v))
+}
 
 // ---- the rely (relyT h1): what other threads and devices may do between two steps ----
 ghost predicate Keep(h1: bv64, own: bv16, a: bv64) {
@@ -140,8 +170,10 @@ opaque ghost predicate Rely(h1: bv64, own: bv16, m: Mem, m': Mem) {
   forall a {:trigger Rd8(m', a)} :: Keep(h1, own, a) ==> Rd8(m', a) == Rd8(m, a)
 }
 // One environment step, after a step of this thread; `own` is already ownNext of the step.
+// The others keep J, JR, JS as this thread does (they are per-store invariants).
 method {:axiom} Env(h1: bv64, own: bv16, m: Mem) returns (m': Mem)
-  ensures Rely(h1, own, m, m') && J(m') && JR(m') && StackKeepX(h1, 0, 0, m, m')
+  requires (J(m) && JR(m) && JS(m))
+  ensures Rely(h1, own, m, m') && (J(m') && JR(m') && JS(m')) && StackKeepX(h1, 0, 0, m, m')
 
 // the thread's stack outside [lo, lo + len) unchanged: a consequence of Rely (len = 0) and of a
 // callee's Kept, stated transparently so that loads of stack slots see through steps and calls
@@ -158,7 +190,7 @@ opaque ghost predicate Kept(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem) {
   (forall a {:trigger Rd8(m, a)} :: StackR(h1, a) && len <= a - lo ==> Rd8(m, a) == Rd8(m0, a))
 }
 ghost predicate MemPost(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem) {
-  Kept(h1, lo, len, m0, m) && J(m) && JR(m)
+  Kept(h1, lo, len, m0, m) && (J(m) && JR(m) && JS(m))
 }
 // a byte the routine may change without breaking Kept
 predicate InHole(h1: bv64, lo: bv64, len: bv64, a: bv64) {
@@ -184,6 +216,59 @@ opaque ghost predicate StoreOK(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv6
   forall b: bv64 :: b - a < sz ==> StoreT(h1, pc, own, b) && InHole(h1, lo, len, b)
 }
 
+// a byte of J, JR or JS outside a plain store keeps its value
+lemma VKeep(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, m: Mem, a: bv64, sz: nat, szb: bv64, v: bv64, b: bv64)
+  requires (sz == 1 && szb == 1) || (sz == 2 && szb == 2) || (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
+  requires ValidH1(h1) && StoreOK(h1, pc, own, lo, len, a, szb) && VByte(b)
+  ensures Rd8(Store(m, a, sz, v), b) == Rd8(m, b)
+{
+  reveal StoreOK(); reveal Store();
+  if b - a < szb { StoreTNotV(h1, pc, own, b); }
+}
+lemma VKeepZ(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, m: Mem, a: bv64, n: bv64, b: bv64)
+  requires ValidH1(h1) && StoreOK(h1, pc, own, lo, len, a, n) && VByte(b)
+  ensures Rd8(Zero(m, a, n), b) == Rd8(m, b)
+{
+  reveal StoreOK();
+  if b - a < n { StoreTNotV(h1, pc, own, b); }
+}
+// a plain store keeps J, JR, JS: their cells are untouched
+lemma StoreInv(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, m: Mem, a: bv64, sz: nat, szb: bv64, v: bv64)
+  requires (sz == 1 && szb == 1) || (sz == 2 && szb == 2) || (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
+  requires ValidH1(h1) && StoreOK(h1, pc, own, lo, len, a, szb) && (J(m) && JR(m) && JS(m))
+  ensures (J(Store(m, a, sz, v)) && JR(Store(m, a, sz, v)) && JS(Store(m, a, sz, v)))
+{
+  var m' := Store(m, a, sz, v);
+  reveal J(); reveal JR(); reveal JS();
+  forall p | PteAddr(p) ensures Jpte(Load(m', p, 4) as bv32) {
+    VKeep(h1, pc, own, lo, len, m, a, sz, szb, v, p); VKeep(h1, pc, own, lo, len, m, a, sz, szb, v, p + 1);
+    VKeep(h1, pc, own, lo, len, m, a, sz, szb, v, p + 2); VKeep(h1, pc, own, lo, len, m, a, sz, szb, v, p + 3);
+  }
+  forall p | RootAddr(p) || SlbAddr(p) ensures Load(m', p, 8) == Load(m, p, 8) {
+    VKeep(h1, pc, own, lo, len, m, a, sz, szb, v, p); VKeep(h1, pc, own, lo, len, m, a, sz, szb, v, p + 1);
+    VKeep(h1, pc, own, lo, len, m, a, sz, szb, v, p + 2); VKeep(h1, pc, own, lo, len, m, a, sz, szb, v, p + 3);
+    VKeep(h1, pc, own, lo, len, m, a, sz, szb, v, p + 4); VKeep(h1, pc, own, lo, len, m, a, sz, szb, v, p + 5);
+    VKeep(h1, pc, own, lo, len, m, a, sz, szb, v, p + 6); VKeep(h1, pc, own, lo, len, m, a, sz, szb, v, p + 7);
+  }
+}
+lemma ZeroInv(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, m: Mem, a: bv64, n: bv64)
+  requires ValidH1(h1) && StoreOK(h1, pc, own, lo, len, a, n) && (J(m) && JR(m) && JS(m))
+  ensures (J(Zero(m, a, n)) && JR(Zero(m, a, n)) && JS(Zero(m, a, n)))
+{
+  var m' := Zero(m, a, n);
+  reveal J(); reveal JR(); reveal JS();
+  forall p | PteAddr(p) ensures Jpte(Load(m', p, 4) as bv32) {
+    VKeepZ(h1, pc, own, lo, len, m, a, n, p); VKeepZ(h1, pc, own, lo, len, m, a, n, p + 1);
+    VKeepZ(h1, pc, own, lo, len, m, a, n, p + 2); VKeepZ(h1, pc, own, lo, len, m, a, n, p + 3);
+  }
+  forall p | RootAddr(p) || SlbAddr(p) ensures Load(m', p, 8) == Load(m, p, 8) {
+    VKeepZ(h1, pc, own, lo, len, m, a, n, p); VKeepZ(h1, pc, own, lo, len, m, a, n, p + 1);
+    VKeepZ(h1, pc, own, lo, len, m, a, n, p + 2); VKeepZ(h1, pc, own, lo, len, m, a, n, p + 3);
+    VKeepZ(h1, pc, own, lo, len, m, a, n, p + 4); VKeepZ(h1, pc, own, lo, len, m, a, n, p + 5);
+    VKeepZ(h1, pc, own, lo, len, m, a, n, p + 6); VKeepZ(h1, pc, own, lo, len, m, a, n, p + 7);
+  }
+}
+
 // The size comes twice, as a nat (for Store) and as a bv64 (for StoreOK), tied by literal cases:
 // a contract with `sz as bv64` becomes Z3's int2bv, which matched the caller's 8bv64 fact 6x slower
 // and timed out in the far function (in the spike, doc/dafny-spike-report.md).
@@ -191,8 +276,10 @@ lemma KeptStore(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, m0: Mem, m: 
   requires (sz == 1 && szb == 1) || (sz == 2 && szb == 2) || (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
   requires Kept(h1, lo, len, m0, m)
   requires StoreOK(h1, pc, own, lo, len, a, szb)
-  ensures Kept(h1, lo, len, m0, Store(m, a, sz, v))
+  requires ValidH1(h1) && (J(m) && JR(m) && JS(m))
+  ensures Kept(h1, lo, len, m0, Store(m, a, sz, v)) && (J(Store(m, a, sz, v)) && JR(Store(m, a, sz, v)) && JS(Store(m, a, sz, v)))
 {
+  StoreInv(h1, pc, own, lo, len, m, a, sz, szb, v);
   reveal Kept(); reveal StoreOK(); reveal Store();
   var m' := Store(m, a, sz, v);
   forall b | Stable(b) || Boot(b) || (StackR(h1, b) && len <= b - lo) ensures Rd8(m', b) == Rd8(m0, b) {
@@ -201,11 +288,46 @@ lemma KeptStore(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, m0: Mem, m: 
   }
 }
 
+// a value-checked store (StoreV) keeps Kept (its cell is no stable, boot or stack cell) and J, JR, JS
+lemma KeptStoreV(h1: bv64, own: bv16, lo: bv64, len: bv64, m0: Mem, m: Mem, a: bv64, sz: nat, szb: bv64, v: bv64)
+  requires (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
+  requires ValidH1(h1) && Kept(h1, lo, len, m0, m) && (J(m) && JR(m) && JS(m)) && StoreV(own, a, szb, v)
+  ensures Kept(h1, lo, len, m0, Store(m, a, sz, v)) && (J(Store(m, a, sz, v)) && JR(Store(m, a, sz, v)) && JS(Store(m, a, sz, v)))
+  ensures StackKeepX(h1, 0, 0, m, Store(m, a, sz, v))  // no stack cell either
+{
+  var m' := Store(m, a, sz, v);
+  assert forall b: bv64 :: b - a >= szb ==> Rd8(m', b) == Rd8(m, b) by { reveal Store(); }
+  assert forall b: bv64 :: b - a < szb ==> !Stable(b) && !Boot(b) && !StackR(h1, b) by {
+    forall b: bv64 | b - a < szb ensures !Stable(b) && !Boot(b) && !StackR(h1, b) {
+      assert VByte(b); VByteHole(h1, lo, len, b);
+    }
+  }
+  assert Kept(h1, lo, len, m0, m') by { reveal Kept(); }
+  // the stored cell reads back v; every other cell of J, JR, JS lies outside the store
+  assert Load(m', a, sz) == v & (if sz == 4 then 0xffff_ffff else 0xffff_ffff_ffff_ffff) by { reveal Store(); }
+  reveal J(); reveal JR(); reveal JS();
+  forall p | PteAddr(p) ensures Jpte(Load(m', p, 4) as bv32) {
+    if !(szb == 4 && p == a) { assert p - a >= szb && a - p >= 4; }
+  }
+  forall p | RootAddr(p) || SlbAddr(p) ensures (RootAddr(p) ==> JRroot(Load(m', p, 8))) && (SlbAddr(p) ==> JSent(p, Load(m', p, 8))) {
+    if !(szb == 8 && p == a) { assert p - a >= szb && a - p >= 8; }
+  }
+}
+
+// read over write, for hints that follow a buffer in memory across its stores
+lemma StoreFacts(m: Mem, a: bv64, sz: nat, szb: bv64, v: bv64)
+  requires (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
+  ensures forall b {:trigger Rd8(Store(m, a, sz, v), b)} :: b - a >= szb ==> Rd8(Store(m, a, sz, v), b) == Rd8(m, b)
+  ensures sz == 8 ==> Load(Store(m, a, sz, v), a, 8) == v && Rd8(Store(m, a, sz, v), a + 6) == ((v >> 8) & 0xff) as bv8
+{ reveal Store(); }
+
 lemma KeptZero(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, m0: Mem, m: Mem, a: bv64, n: bv64)
   requires Kept(h1, lo, len, m0, m)
   requires StoreOK(h1, pc, own, lo, len, a, n)
-  ensures Kept(h1, lo, len, m0, Zero(m, a, n))
+  requires ValidH1(h1) && (J(m) && JR(m) && JS(m))
+  ensures Kept(h1, lo, len, m0, Zero(m, a, n)) && (J(Zero(m, a, n)) && JR(Zero(m, a, n)) && JS(Zero(m, a, n)))
 {
+  ZeroInv(h1, pc, own, lo, len, m, a, n);
   reveal Kept(); reveal StoreOK();
   var m' := Zero(m, a, n);
   forall b | Stable(b) || Boot(b) || (StackR(h1, b) && len <= b - lo) ensures Rd8(m', b) == Rd8(m0, b) {
@@ -402,13 +524,14 @@ opaque ghost predicate RelyV(m: Mem, m': Mem) {
   forall a {:trigger Rd8(m', a)} :: Stable(a) || Boot(a) ==> Rd8(m', a) == Rd8(m, a)
 }
 method {:axiom} EnvV(m: Mem) returns (m': Mem)
-  ensures RelyV(m, m') && J(m') && JR(m')
+  requires (J(m) && JR(m) && JS(m))
+  ensures RelyV(m, m') && (J(m') && JR(m') && JS(m'))
 
 // what a vector keeps of memory: the stable and boot ranges (Kept without the stack)
 opaque ghost predicate KeptV(m0: Mem, m: Mem) {
   forall a {:trigger Rd8(m, a)} :: Stable(a) || Boot(a) ==> Rd8(m, a) == Rd8(m0, a)
 }
-ghost predicate MemPostV(m0: Mem, m: Mem) { KeptV(m0, m) && J(m) && JR(m) }
+ghost predicate MemPostV(m0: Mem, m: Mem) { KeptV(m0, m) && (J(m) && JR(m) && JS(m)) }
 lemma KeptVRefl(m: Mem) ensures KeptV(m, m) { reveal KeptV(); }
 lemma KeptVEnv(m0: Mem, m: Mem, m': Mem)
   requires KeptV(m0, m) && RelyV(m, m') ensures KeptV(m0, m')
@@ -416,8 +539,10 @@ lemma KeptVEnv(m0: Mem, m: Mem, m': Mem)
 lemma KeptVStore(h1: bv64, pc: bv64, own: bv16, m0: Mem, m: Mem, a: bv64, sz: nat, szb: bv64, v: bv64)
   requires (sz == 1 && szb == 1) || (sz == 2 && szb == 2) || (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
   requires KeptV(m0, m) && StoreOK(h1, pc, own, 0, 0, a, szb)
-  ensures KeptV(m0, Store(m, a, sz, v))
+  requires ValidH1(h1) && (J(m) && JR(m) && JS(m))
+  ensures KeptV(m0, Store(m, a, sz, v)) && (J(Store(m, a, sz, v)) && JR(Store(m, a, sz, v)) && JS(Store(m, a, sz, v)))
 {
+  StoreInv(h1, pc, own, 0, 0, m, a, sz, szb, v);
   reveal KeptV(); reveal StoreOK(); reveal Store();
   var m' := Store(m, a, sz, v);
   forall b | Stable(b) || Boot(b) ensures Rd8(m', b) == Rd8(m0, b) {
@@ -427,8 +552,10 @@ lemma KeptVStore(h1: bv64, pc: bv64, own: bv16, m0: Mem, m: Mem, a: bv64, sz: na
 }
 lemma KeptVZero(h1: bv64, pc: bv64, own: bv16, m0: Mem, m: Mem, a: bv64, n: bv64)
   requires KeptV(m0, m) && StoreOK(h1, pc, own, 0, 0, a, n)
-  ensures KeptV(m0, Zero(m, a, n))
+  requires ValidH1(h1) && (J(m) && JR(m) && JS(m))
+  ensures KeptV(m0, Zero(m, a, n)) && (J(Zero(m, a, n)) && JR(Zero(m, a, n)) && JS(Zero(m, a, n)))
 {
+  ZeroInv(h1, pc, own, 0, 0, m, a, n);
   reveal KeptV(); reveal StoreOK();
   forall b | Stable(b) || Boot(b) ensures Rd8(Zero(m, a, n), b) == Rd8(m0, b) {
     assert !InHole(h1, 0, 0, b);

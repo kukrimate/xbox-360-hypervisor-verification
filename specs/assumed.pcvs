@@ -99,3 +99,17 @@ contract CmpCt @ 0xb480
   saves    LR
   hole     0, 0
 
+
+# 0xb4a0 (far stub, li r11,0x1f8; b 0x77c -> far 0x20060): RC4 in place over [r3, r3 + r4) with
+# the global state at r2 + 0x1_6980..0x1_6a82 under its own lock 0x6a90 (acquired 0x20080,
+# released 0x2009c). Read 2026-12-03 (crypto footprint census): frame 0x70 (r29-r31, LR saved
+# below r1), callee 0x23218 a leaf; no other store. The buffer in the caller's frame (one hole from
+# the stack up through it). Assumed (A11).
+contract Rc4 @ 0xb4a0
+  reads    r1 r2 r3 r4 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6a90)) == 0
+  requires r4 <= 0x100 && r3 - r1 <= 0x400 - r4
+  requires 0x280 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x70), 0x70 + (r3 - r1) + r4

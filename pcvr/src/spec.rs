@@ -53,6 +53,8 @@ pub struct Routine {
     pub stops: Vec<u64>,
     /// loads whose value is left arbitrary (no frame check): `havoc PC ...`
     pub havoc: Vec<u64>,
+    /// stores to a cell of J, JR or JS (`vstore PC`): checked by value (StoreV), not by StoreOK
+    pub vstores: Vec<u64>,
     /// frame buffers whose address escapes to callees: `buffer K N`, the bytes [entry r1 + K,
     /// + N) (K < 0) are never lifted; with one, store-only slots are not lifted either and the
     /// frame checks cover only the lifted slots (doc/pcvr-design.md, Syscalls §9)
@@ -218,6 +220,11 @@ pub fn parse(path: &str) -> Res<Vec<Routine>> {
             "havoc" => {
                 for w in words(rest) {
                     r.havoc.push(hex(&w)?);
+                }
+            }
+            "vstore" => {
+                for w in words(rest) {
+                    r.vstores.push(hex(&w)?);
                 }
             }
             "jumps" => {

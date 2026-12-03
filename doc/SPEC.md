@@ -101,7 +101,11 @@ Goals, for every reachable state and every thread:
   - AES-128-CMAC (far `0x23b58`) through `0xb490` (`CmacAes`): stores only the 16-byte MAC at out
     and the 0x2c0 bytes below r1 (its frame 0x230 and the block function's 0x90, read 2026-12-03),
     out in the caller's frame; the constant-time compare (far `0x23500`) through `0xb480`
-    (`CmpCt`): no stores. Called by 0x6c.
+    (`CmpCt`): no stores. Called by 0x6c;
+  - RC4 in place (far `0x20060`) through `0xb4a0` (`Rc4`): stores only in [buf, buf + n) (n <=
+    0x100), in its global state r2 + 0x1_6980..0x1_6a82 under its own lock 0x6a90 (taken and
+    released inside), and in the 0x70 bytes below r1 (read 2026-12-03, the crypto footprint
+    census); buf in the caller's frame. Called by 0x1f (its random ID).
 - **A12 proof checking** *(user)*: Dafny 4.11.0, its Boogie, and Z3 4.12.1 as that release bundles
   it (`setup.sh` pins the release by its hash). `run.sh` runs Z3 with `smt.case_split=1` and
   `smt.relevancy=1`. Also trusted:
@@ -338,7 +342,7 @@ thread's rely (`Env`):
 dispatcher's state at the handler (r1, r2 and LR as the dispatcher sets them, r13 = HSPRG0, no lock
 held, the boot facts). It must return to `0xb5c` with r1, r13 and LR unchanged, no lock held,
 memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
-- VERIFIED (50 syscalls, 48 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
+- VERIFIED (52 syscalls, 50 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
   `farstubs.pcvs`, `farlocks.pcvs`, with the shared routines of `helpers.pcvs`):
   - 0x00 (HvxGetVersion), 0x03, 0x06, 0x07, 0x0a, 0x0e, 0x31, 0x32, 0x53, 0x58, 0x5a, 0x5c, 0x77:
     no calls;
@@ -381,11 +385,17 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
     key table, expanded under the lock `0x6668` into a context in its frame (AesKey, AesBlock:
     A11; the context and the counter are `buffer`s);
   - 0x21: under the lock `0x62c0`, invalidates the TLB entries of a list of pages read through a
-    pointer the HV sets at run time (those loads left arbitrary, `havoc`).
+    pointer the HV sets at run time (those loads left arbitrary, `havoc`);
+  - 0x20 (HvxDeleteUserMode) and 0x1f (HvxCreateUserMode), under the lock `0x62c0`: the stores
+    to the user-context roots (JR, §4.7) and to the SLB tables (JS, §4.6) are value-checked stores
+    (`StoreV`, doc/pcvr-design.md §10), their A words owned cells (§5.5). 0x1f stores the root
+    from KBuf (a 4 KB-aligned page below 0x2000_0000), draws its ID with RC4 (`Rc4`, A11) and
+    builds the 32 SLB entries in its frame before copying them; its privilege test `Priv`
+    (`0xb100`) is verified through the far-call stub.
 - FAILS: 0x5d (HvxSetProtectedFlag, `0x6dd8`), at the store `0x6e1c` only (FINDINGS.md D5, the
   protected word written before the lock is taken). The rest of the handler verifies, including the
   stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
-- ASSUMED (the dispatcher's result depends on them): the other 69 distinct targets of the table.
+- ASSUMED (the dispatcher's result depends on them): the other 67 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
   0x3c-0x3f (0x5348 writes a key into a buffer in the handler's frame, which `buffer` allows; it
   needs a contract, and the handlers call the far crypto routine `0xb458` (0x23060), which needs
@@ -393,11 +403,11 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   into the key area at 0x76_01ee_0000 through the pointers boot writes at r2 + 0x1_63c0..0x1_6660,
   §5.5: the census finds most of it written with no lock, an open policy question; the key table
   is under 0x6668, and 0x6b needs crypto contracts and cannot be proven as is: its RSA output length comes from key[0], FINDINGS D12), and 0x4e (zeroes 0x4000 bytes of it); the DVD family 0x2a-0x2e (a contract for the conditional acquire `0x25970`, and the crypto routines
-  they call); 0x20 (writes
-  the tables at r2 + 0x1_0130 and 0x1_0330 under the lock `0x62c0`, which the protection map does
-  not list); the routine `0x3830` that several handlers call (writes through the boot-fact
+  they call); the routine `0x3830` that several handlers call (writes through the boot-fact
   pointer, RA 0x164_01f1_8610, under the lock `0x665c`, not listed either); 0x33 (passes the key area to `0x4_0002_0060`);
-  0x1c and 0x4b (write PTEs: they need J's preservation, G2, not proved for any handler yet); 0x73
+  0x13, 0x1c and 0x4b (write PTEs: J is checked at each such store since §10, but their values
+  depend on the PTE they rewrite, so they need the paging lock's monitor invariants, §4.3-4.4,
+  e.g. that every PTE in [D.lo, D.hi] has selector 0 or 3 before 0x13 sets its valid bit); 0x73
   jumps (`bctr`) to an address it loads from a table whose pointer is at r2 + 0x1_6ad8, set at run
   time: it needs a fact about that table first.
 
@@ -530,8 +540,9 @@ stores. New cells are added by one rule (2026-12-03, delegated to Claude): a cel
 only if every writer of it found in the image holds L (the census of stores at r2 + constant,
 `tests/census.py`, then each writer read; the evidence is below), and only the cells some
 verified handler needs; a writer that breaks the discipline is a finding, not a reason to widen the map. Cells whose
-values an invariant of §4 constrains (J, JR, the region pointers D.lo/D.hi) are not added: their
-writers need that invariant's preservation (G2), not only G1.
+values an invariant of §4 constrains (J, JR, JS, the region pointers D.lo/D.hi) are not added: a
+store to a PTE, root or SLB cell is instead a value-checked store under its lock (`StoreV`,
+doc/pcvr-design.md §10), and D.lo/D.hi wait for the monitor invariants.
 
 | Cells (RA) | Lock (bit) | Evidence |
 |---|---|---|
@@ -540,6 +551,7 @@ writers need that invariant's preservation (G2), not only G1.
 | 0x176_01ee_fc00-0xfd40 (the key table, B + 0xfc00) | 0x6668 (0x40) | written by 0x6a (AES-CTR output) and 0x6b (`stb` at 0x30ce8), both under 0x6668; the census of every key-area pointer finds no other writer (below). Added 2026-12-03 for 0x6a. |
 | 0x102_0001_000c-0x0020 | 0x6e50 (0x2000) | the DVD state written with 0x1_6e10/0x1_6e14 (already cells of 0x6e50) by `0x25138` and `0x25a18`, under 0x6e50 (taken directly, or kept by the conditional acquire `0x25970`); the one unlocked writer `0x26828` has no caller (initialisation). Added 2026-12-03 for 0x2f. |
 | 0x102_0001_66b4, 0x102_0001_66ec (bytes) | 0x6920 (0x80) | D+0x34 of the two region descriptors (§4.3 calls them monitor invariants of the paging lock 0x6920; JD/JA do not constrain +0x34); the only writer, `0x2a0fc` (0x1b), holds 0x6920. Added 2026-12-03 for 0x1b. |
+| 0x102_0001_0338-0x0340, 0x102_0001_0348-0x0350 (the A words of the two user contexts) | 0x62c0 (0x1) | the PTE/context census (2026-12-03, every access to r2 + 0x1_0130..0x1_0350, by an r2-offset scan and the two accessors `0x5d8`/`0x5ec`): written only by 0x1f (`0x31e58`, `0x31e64`) and 0x20 (`0x31ed8`, `0x31edc`), both under 0x62c0; read without the lock by the user-mode refill (`0x1390`). The roots and SLB tables beside them are value-checked (JR, JS). Added 2026-12-03 for 0x1f, 0x20. |
 
 Not added, with the reason:
 - r2 + 0x1_0130 and 0x1_0330 (written by 0x20 under 0x62c0): 0x1_0330/0x1_0340 are JR's roots

@@ -130,6 +130,8 @@ struct W<'a> {
     lifted: bool,
     /// loads rendered as an arbitrary value (`havoc`), by image offset
     havoc: Vec<u64>,
+    /// value-checked stores (`vstore`), by image offset
+    vstores: Vec<u64>,
     /// an interrupt vector: KeptV, EnvV (doc/pcvr-design.md, Interrupt vectors)
     vector: bool,
     contracts: &'a BTreeMap<String, Contract>,
@@ -168,6 +170,22 @@ impl W<'_> {
                 let out = if self.lifted { format!(" assert {nn}_Out(la, {n}, r1_0);") } else { String::new() };
                 let l = format!("{{ var la := RealAddr({});{out} {} := Load({}, la, {n}); }}", e(self, ea), name(dst), name(mem));
                 self.line(ind, l)
+            }
+            S::Store { pc, n, ea, v, own, mem, out, .. } if self.vstores.contains(&(pc & 0xffff_ffff)) => {
+                // a store to a cell of J, JR or JS: its value keeps the invariant (StoreV, SPEC §4)
+                let own = name(own);
+                let l = vec![
+                    "{".to_string(),
+                    format!("  var ea: bv64 := {}; var ra := RealAddr(ea); var v: bv64 := {};", e(self, ea), e(self, v)),
+                    format!("  assert StoreV({own}, ra, {n}, v);  // Guar, value-checked"),
+                    if self.lifted { format!("  assert {nn}_Out(ra, {n}, r1_0);  // misses the frame") } else { String::new() },
+                    format!("  KeptStoreV(h1, {own}, {hl}, {hn}, mem_0, {}, ra, {n}, {n}, v);", name(mem)),
+                    format!("  {} := Store({}, ra, {n}, v);", name(out), name(mem)),
+                    "}".to_string(),
+                ];
+                for x in l.into_iter().filter(|x| !x.is_empty()) {
+                    self.line(ind, x)
+                }
             }
             S::Store { pc, n, ea, v, guard, own, mem, out } => {
                 let own = name(own);
@@ -683,6 +701,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         writes: r.writes.as_ref().map(|(d, x)| (at_entry(d), at_entry(x))),
         lifted,
         havoc: r.havoc.clone(),
+        vstores: r.vstores.clone(),
         vector: vmem,
         contracts,
         invs,
@@ -776,7 +795,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     }
     l.extend(body);
     l.push("}".into());
-    let mentions_mem = r.requires.iter().chain(r.ensures.iter()).chain(r.ghost.iter()).any(|e| idents(e).iter().any(|w| w == "mem"));
+    let mentions_mem = r.requires.iter().chain(r.ensures.iter()).chain(r.ghost.iter()).any(|e| mentions_mem(e, &r.tables));
     let contract = Contract {
         name: n.clone(),
         entry: cfg.entry,
@@ -856,6 +875,17 @@ fn renumber(f: &Func<SV>) -> Func<SV> {
     Func { blocks, ea }
 }
 
+/// whether a contract's expression reads memory other than through one of its `table` predicates:
+/// those read only stable cells (their Kept lemma needs that), which lifted stack slots never are,
+/// so `T(mem)` means the same with lifted slots (A13 forbids the rest)
+fn mentions_mem(e: &str, tables: &[crate::spec::TableCall]) -> bool {
+    let mut e = e.to_string();
+    for t in tables {
+        e = e.replace(&format!("{}(mem)", t.contract), "");
+    }
+    idents(&e).iter().any(|w| w == "mem")
+}
+
 /// a routine's header: parameters (the registers' entry values), outputs, requires, ensures.
 /// Routines and contracts share it, so a routine that implements a contract has its header.
 #[allow(clippy::too_many_arguments)]
@@ -865,7 +895,7 @@ fn header(n: &str, axiom: bool, vector: bool, f: &[String], written: &[String], 
     let ax = if axiom { "{:axiom} " } else { "" };
     l.push(format!("method {ax}{n}(h1: bv64, {retp}{}, own_0: bv16, mem_0: Mem)", f.iter().map(|x| format!("{x}_0: bv64")).collect::<Vec<_>>().join(", ")));
     l.push(format!("  returns ({}own: bv16, mem: Mem)", written.iter().map(|x| format!("{x}: bv64, ")).collect::<String>()));
-    l.push("  requires ValidH1(h1) && J(mem_0) && JR(mem_0)".into());
+    l.push("  requires ValidH1(h1) && J(mem_0) && JR(mem_0) && JS(mem_0)".into());
     if vector {
         // no locks held at the interrupt: StoreOK with no hole is then FreeStore (the vector's guarantee)
         l.push("  requires own_0 == 0".into());
@@ -1013,7 +1043,7 @@ pub fn gen_contract(p: &Program, r: &Routine) -> Res<(String, Contract)> {
         l.extend(data_table(t));
     }
     l.extend(header(n, true, false, &f, &written, &sizes, None, &reqs, &posts));
-    let mentions_mem = txt.iter().any(|e| idents(e).iter().any(|w| w == "mem"));
+    let mentions_mem = txt.iter().any(|e| mentions_mem(e, &r.tables));
     let c = Contract { name: n.clone(), entry: r.entry, params: f, outs: written, saves: r.saves.clone(), hole, mentions_mem };
     Ok((l.join("\n") + "\n", c))
 }

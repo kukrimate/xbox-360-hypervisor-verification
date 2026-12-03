@@ -324,3 +324,106 @@ routine H6c @ 0xb2d8
   hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf94), 4) == 0x30d28; }
   reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, LockWord, OwnedCell, LockBit, OwnNext
 
+
+# 0x20 (HvxDeleteUserMode): stub 0xb190 (K = 0x70) -> far 0x31e80. Under the user-context lock
+# 0x62c0, for context c = r3 <= 1 with a root R != 0: clears R (JR: 0 is a valid root) and the two
+# A words, and rewrites the 32 doublewords of SLB table c with entry k = 0xffff_ffff_0200 |
+# (k & 0xf) << 12 (JS). The root and SLB stores are value-checked (`vstore`, SPEC §4.6, 4.7).
+routine H20 @ 0xb190
+  range 0xb190 0xb194
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0xa85c 0xa870
+  range 0x31e80 0x31f24
+  inline 0xa80c 0xa81c 0x31e88
+  inline 0x5d8 0x5e8 0x31eb0
+  inline 0x5ec 0x5fc 0x31ebc
+  implements Handler
+  calls Lock Release
+  stops 0x218
+  jumps 0x7d4 0x31e80
+  frame 0x70
+  vstore 0x31ed4 0x31f08
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaef0), 4) == 0x31e80; }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, LockWord, OwnedCell, LockBit, OwnNext, StoreV, SlbAddr, JSent, RootAddr, JRroot
+loop 0x31ee0   # the SLB table: entry r11, r10 = 0x20 - r11 left
+  invariant r1 == r1_0 - 0x70 && r29 == r2_0 + 0x1_62c0 && r2 == r2_0 && r31 & 0xffff_ffff <= 1
+  invariant 1 <= r10 && r10 <= 0x20 && r11 == 0x20 - r10 && r30 == r2_0 + 0x1_0130 + 0x100 * (r31 & 1) && r9 == r30 + 8 * r11
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_62c0))
+
+# 0xb100 (far stub, li r11,0x28 -> far 0x2afb8): r3 = 1 iff the word at r2 + 0x1_6940 + 4·r3 is
+# nonzero ("a loaded image holds privilege r3"; the table is filled at image load, FINDINGS D12).
+# Through the stub: needs the far-call table (its own copies of Handler's, FarPtrP/FarTabP).
+routine Priv @ 0xb100
+  range 0xb100 0xb104
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x2afb8 0x2afd8
+  jumps 0x7d4 0x2afb8
+  modifies r3 r10 r11 r12 CTR crall
+  requires r3 <= 0xb
+  table    FarPtrP 0x80 1
+  table    FarTabP 0xae80 0x8c
+  requires FarPtrP(mem) && FarTabP(mem)
+  hint 0x77c { FarPtrPKept(h1, 0, 0, mem_0, mem); reveal FarPtrP(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabPKept(h1, 0, 0, mem_0, mem); reveal FarTabP(); reveal Load; assert Load(mem, RealAddr(0xaea8), 4) == 0x2afb8; }
+  reveal RealAddr
+
+# 0x1f (HvxCreateUserMode): stub 0xb188 (K = 0x6c) -> far 0x31c70. Under 0x62c0, for context c =
+# r3 (low word 0 or 1; privilege 2 + c, Priv) with a free root: maps the kernel's 4 KB page r4
+# (KBuf, low word below 0x2000_0000) as the root R, draws a random ID (Rc4 over a frame word, not
+# 0, -1 or the other context's), builds the 32 SLB entries in the frame from the ID and the
+# page's bytes at +0x840 (entry k: bits 15:12 = k mod 16) and copies them to SLB table c, then
+# stores the A words and R. The SLB and root stores are value-checked (JS, JR: SPEC §4.6, 4.7).
+routine H1f @ 0xb188
+  range 0xb188 0xb18c
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0xa848 0xa870
+  range 0x31c70 0x31e78
+  inline 0xa7f8 0xa81c 0x31c78
+  implements Handler
+  calls Lock Release Priv KBuf Rc4 SlbOf CtxOf
+  stops 0x218
+  jumps 0x7d4 0x31c70
+  frame 0x1b0
+  buffer -0x158 8
+  buffer -0x150 0x100
+  vstore 0x31e44 0x31e60
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaeec), 4) == 0x31c70; }
+  hint 0x31cb4 { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal FarPtrP(); reveal FarTab(); reveal FarTabP(); assert FarPtrP(mem) && FarTabP(mem); }
+  hint 0x31dec { StoreFacts(mem, RealAddr(r6), 8, 8, r3); }
+  hint 0x31e0c { StoreFacts(mem, RealAddr(r29 + r3), 8, 8, r11); }
+  # the build loop, step by step: the entries so far, kept across each store (StoreFacts) and step
+  hint 0x31df0 { assert Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * r9) + 6) >> 4 == (r9 & 0xf) as bv8; assert forall j: bv64 :: j < r9 ==> Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * j) + 6) >> 4 == (j & 0xf) as bv8 && Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * (j + 0x10)) + 6) >> 4 == (j & 0xf) as bv8; }
+  hint 0x31e10 { assert Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * (r9 - 1 + 0x10)) + 6) >> 4 == ((r9 - 1) & 0xf) as bv8; assert forall j: bv64 :: j < r9 - 1 ==> Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * j) + 6) >> 4 == (j & 0xf) as bv8 && Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * (j + 0x10)) + 6) >> 4 == (j & 0xf) as bv8; }
+  hint 0x31e3c { var k: bv64 := 0x20 - CTR; assert k < 0x20; assert Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * k) + 6) >> 4 == (k & 0xf) as bv8; }
+  hint 0x31e44 { reveal Load; assert (r9 >> 12) & 0xf == (0x20 - CTR) & 0xf; assert StoreV(own, RealAddr(r10), 8, r9); }
+  hint 0x31e24 { StoreFacts(mem, RealAddr(r1 + 0x58), 4, 4, r5 & 0xffff_ffff); }
+  hint 0x31e28 { assert forall j: bv64 :: j < r9 ==> Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * j) + 6) >> 4 == (j & 0xf) as bv8 && Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * (j + 0x10)) + 6) >> 4 == (j & 0xf) as bv8; }
+  # into the copy loop: the two halves as one fact over the 32 entries
+  hint 0x31e2c { forall j: bv64 | j < 0x20 ensures Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * j) + 6) >> 4 == (j & 0xf) as bv8 { if j >= 0x10 { var i := j - 0x10; assert j == i + 0x10 && j & 0xf == i & 0xf; } } }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, LockWord, OwnedCell, LockBit, OwnNext, StoreV, SlbAddr, JSent, RootAddr, JRroot
+loop 0x31d30   # the random ID: drawn until it is not 0, -1 or the other context's
+  invariant r1 == r1_0 - 0x1b0 && r26 == r2_0 + 0x1_62c0 && r2 == r2_0
+  invariant r27 == r2_0 + 0x1_0130 + 0x100 * (r3_0 & 1) && r28 == r2_0 + 0x1_0330 + 0x10 * (r3_0 & 1)
+  invariant r30 & !0x1fff_f000 == 0x8000_0000_0000_0000 && r29 == 0
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_62c0))
+loop 0x31d7c   # the SLB entries r9 and 16 + r9 into the frame
+  invariant r1 == r1_0 - 0x1b0 && r26 == r2_0 + 0x1_62c0 && r2 == r2_0
+  invariant r27 == r2_0 + 0x1_0130 + 0x100 * (r3_0 & 1) && r28 == r2_0 + 0x1_0330 + 0x10 * (r3_0 & 1)
+  invariant r30 & !0x1fff_f000 == 0x8000_0000_0000_0000
+  invariant r9 <= 0xf && r7 == r9 && r10 == 2 * r9 && r6 == r1_0 - 0x150 + 8 * r9 && r31 & 0xf == 0
+  invariant r8 == r30 + 0x840 + r9
+  # bits 15:12 of entry k (the high nibble of its byte 6) are k mod 16, for the entries written so far
+  invariant forall j: bv64 :: j < r9 ==> Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * j) + 6) >> 4 == (j & 0xf) as bv8 && Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * (j + 0x10)) + 6) >> 4 == (j & 0xf) as bv8
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_62c0))
+loop 0x31e3c   # the 32 entries to SLB table c: CTR left
+  invariant r1 == r1_0 - 0x1b0 && r26 == r2_0 + 0x1_62c0 && r2 == r2_0
+  invariant r27 == r2_0 + 0x1_0130 + 0x100 * (r3_0 & 1) && r28 == r2_0 + 0x1_0330 + 0x10 * (r3_0 & 1)
+  invariant r30 & !0x1fff_f000 == 0x8000_0000_0000_0000
+  invariant 1 <= CTR && CTR <= 0x20 && r11 == r1_0 - 0x150 + 8 * (0x20 - CTR) && r10 == r27 + 8 * (0x20 - CTR)
+  invariant forall j: bv64 :: j < 0x20 ==> Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * j) + 6) >> 4 == (j & 0xf) as bv8
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_62c0))

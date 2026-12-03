@@ -723,7 +723,7 @@ K, + N) by `Load(mem, ...)`; each call asserts those bytes miss each lifted slot
 untested by a verified handler, is kept outside the repo. 0x41 and 0x42 call HmacSha too, but
 need RC4 (0xb4b0/0xb4b8) and RSA (0xb3d8) contracts besides.
 
-### 10. Proposal (to agree): PTE and root stores, J and JR checked at the store (2026-12-03)
+### 10. PTE, root and SLB stores: J, JR, JS checked at the store (agreed and implemented 2026-12-03)
 Blocks 0x13, 0x1c, 0x4b (PTE stores) and 0x20 (JR's roots). Today no verified store may touch a
 PTE or root cell (neither free nor owned), and that alone keeps J and JR: the generated code never
 checks them, since every `Env` step ensures `J` and `JR` of the memory it returns (`platform/Hv.dfy`).
@@ -745,7 +745,29 @@ store. Following the Lean plan (branch `lean`, PLAN.md Phase 4, item 2):
   SP / create / free obligations and lemmas C1, C2 of the Lean PROOF.md; until then the handlers
   are verified for G1, G3, G4, J and JR, and SPEC says so.
 
-### 11. Proposal (to agree): two holes, and lifted slots that are dead (2026-12-03)
+**As built.** `platform/Hv.dfy`: `JS` (SPEC §4.6) joins J and JR; `Env`/`EnvV` now *require*
+J ∧ JR ∧ JS of the memory they are given and ensure it of the result (the others keep them as this
+thread does); every routine requires them at entry, `MemPost` ensures them. `StoreTNotV` proves
+once that no cell of the plain guarantee (`StoreT`) is a PTE, root or SLB byte, so `KeptStore`,
+`KeptZero` and their vector forms also ensure J ∧ JR ∧ JS with no per-store work. A store to one of
+those cells is marked `vstore PC` in the spec and emitted as `assert StoreV(own, ra, n, v)`:
+an aligned PTE word under 0x6920 with `Jpte(v)`, or a root or SLB doubleword under 0x62c0 with
+`JRroot(v)` or `JSent(a, v)`; `KeptStoreV` keeps `Kept` (those cells are no stable, boot or stack
+cell), the invariants, and the whole stack (`StackKeepX`). The marker only selects the proof; an
+unmarked store to such a cell fails `StoreOK`. First users: 0x20 and 0x1f (roots, SLB tables).
+- **The three conjuncts are written out, not wrapped.** A predicate `Inv(m) = J ∧ JR ∧ JS` made
+  the refill handler (which reveals J and JR) fail at four places: its facts arrived one unfolding
+  further away. With the conjunction written out it verifies as before.
+- **Contracts that read memory only through `table` predicates are allowed with lifted slots**
+  (the A13 check): a table predicate reads only stable cells (its `Kept` lemma needs that), which
+  are never stack, so it means the same with or without lifted slots. Used by `Priv`, the far
+  function 0xb100 behind its stub, which needs the far-call table.
+- **A buffer followed across stores:** `StoreFacts` (read over write) for hints at the stores.
+  0x1f builds its SLB entries in a frame buffer and copies them; its loops carry the fact about
+  byte 6 of each entry (bits 15:12 of the doubleword), not the 8-byte load, and the hints state
+  the fact at each step (without them the build loop's invariant is not proved).
+
+### 11. Two holes, and lifted slots that are dead (agreed 2026-12-03; not yet built)
 Blocks 0x3c-0x3f (§9, "Where it stops"). Two textbook pieces:
 - **A second hole** (`hole2 LO LEN`): a contract may write its own stack and one more range, e.g.
   AesBlock's output in the caller's frame. The call keeps memory outside both (`KeptCall` per

@@ -162,7 +162,8 @@ Verified 2026-12-03 (the code above). Who can set key[0]:
   (`0x2af6c`-`0x2af80`, `0x2a070`): "a loaded image holds privilege 8", not a check of the caller.
 - **0x4f's import window (D9), a race:** its raw copy puts the kernel's bytes at the same address
   while header bit 0x100 is clear.
-Open: whether any signed image carries privilege 8 (outside the binary); when bit 0x100 is clear
+Confirmed by the user 2026-12-03: a hypervisor compromise (hard to exploit, but serious), found
+independently before by others with AI-driven static analysis. Open: which signed images carry privilege 8; when bit 0x100 is clear
 on a running system; that the output is chosen (bignum details). The slot size 0x390 = 56·0x10 +
 16 fits h = 0x10 exactly, so the code assumes key[0] = 0x20 and never checks it. Consequence for
 the proofs: 0x6b's RSA call needs key[0] ≤ 0x21 and cannot be proven without an assumption
