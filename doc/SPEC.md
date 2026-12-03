@@ -81,7 +81,7 @@ Goals, for every reachable state and every thread:
   which contracts it assumes:
   - memcpy `0xa880` (`Memcpy`): stores only in [d, d + n) and the doubleword at r1 - 8 (its first
     instruction saves d there), for d of free memory below real address 2^40; changes r0, r4-r12,
-    CTR, CR and CA. Called by 0x52;
+    CTR, CR and CA. Called by 0x05 and 0x52;
   - SHA-1 `0x4_0002_2db8` through its stub `0xb4d8` (`Sha`): stores only in [out, out + lout)
     (lout <= 20, out of free memory below real address 2^40) and in the 0x400 bytes of this
     thread's stack below r1; changes r0, r3-r12, CTR, CR, CA and SO. Called by 0x6e.
@@ -309,13 +309,15 @@ thread's rely (`Env`):
 dispatcher's state at the handler (r1, r2 and LR as the dispatcher sets them, r13 = HSPRG0, no lock
 held, the boot facts). It must return to `0xb5c` with r1, r13 and LR unchanged, no lock held,
 memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
-- VERIFIED (39 syscalls, 37 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
+- VERIFIED (40 syscalls, 38 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
   `farstubs.pcvs`, `farlocks.pcvs`, with the shared routines of `helpers.pcvs`):
   - 0x00 (HvxGetVersion), 0x03, 0x06, 0x07, 0x0a, 0x0e, 0x31, 0x32, 0x53, 0x58, 0x5a, 0x5c, 0x77:
     no calls;
   - 0x01, 0x09, 0x0d, 0x44: stores to SoC registers, all on the allow-list (§3.4); 0x08 reads one;
   - 0x04, 0x0c (TLB and cache maintenance), 0x0b (zeroes the kernel's page, checked to lie in
     [0x4_0000, 0x2000_0000)), 0x34 (copies 20 bytes into the kernel's buffer, checked likewise);
+  - 0x05: copies a page between two kernel buffers by memcpy (A11), both checked inline as KBuf
+    checks them, then invalidates its TLB entries;
   - 0x52 (HvxKeysExGetKey): copies a key into the kernel's buffer by memcpy (A11), its length
     bounded by the kernel's length word; the key's length word, read through the key area's
     pointer (set at run time), is left arbitrary (`havoc`);
@@ -331,7 +333,7 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
 - FAILS: 0x5d (HvxSetProtectedFlag, `0x6dd8`), at the store `0x6e1c` only (FINDINGS.md D5, the
   protected word written before the lock is taken). The rest of the handler verifies, including the
   stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
-- ASSUMED (the dispatcher's result depends on them): the other 80 distinct targets of the table.
+- ASSUMED (the dispatcher's result depends on them): the other 79 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
   0x3a (SHA writes its digest into the handler's own frame, which a lifted frame does not allow
   yet: the escape case of doc/pcvr-design.md, Stack slots); 0x57, 0x59, 0x5b and others (stores
@@ -340,7 +342,8 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   (the cells their lock `0x6e50` protects: they also write r2 + 0x1_000c-0x1_001f); 0x20 (writes
   the tables at r2 + 0x1_0130 and 0x1_0330 under the lock `0x62c0`, which the protection map does
   not list); the routine `0x3830` that several handlers call (writes through the boot-fact
-  pointer, RA 0x164_01f1_8610, under the lock `0x665c`, not listed either). 0x73
+  pointer, RA 0x164_01f1_8610, under the lock `0x665c`, not listed either); 0x1b (a byte of the
+  table at r2 + 0x1_6680 under the lock `0x6920`); 0x33 (passes the key area to `0x4_0002_0060`). 0x73
   jumps (`bctr`) to an address it loads from a table whose pointer is at r2 + 0x1_6ad8, set at run
   time: it needs a fact about that table first.
 

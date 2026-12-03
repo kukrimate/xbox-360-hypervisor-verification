@@ -155,3 +155,15 @@ routine H52 @ 0x65e8
   hint 0x66d8 reveal RangeFree();
   havoc 0x66e8   # the key's length word, through the key area's pointer (set at run time)
   reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR
+
+# 0x05: copies a page (0x1000 bytes, or 0x1_0000 for r3 in [0x4000_0000, 0x8000_0000)) from the
+# kernel's r4 to the kernel's r5 by memcpy (A11), both checked inline as KBuf checks them (the
+# panic otherwise), then invalidates the TLB entries of the page r3 (TlbInv)
+routine H05 @ 0x31b0
+  range 0x31b0 0x3278
+  implements Handler
+  calls Memcpy TlbInv
+  stops 0x218
+  frame 0x60
+  hint 0x3248 reveal RangeFree();
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR

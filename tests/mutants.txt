@@ -242,3 +242,9 @@ spec: farlocks.pcvs
 old: routine H21 @ 0xb268
 new: routine H21 @ 0xb268\n  check 0x31f94 false
 expect: 0x600031f94~check
+--
+name: vacuity: 0x05 copies the page (returns from memcpy)
+spec: handlers.pcvs
+old: routine H05 @ 0x31b0
+new: routine H05 @ 0x31b0\n  check 0x324c false
+expect: 0x324c~check
