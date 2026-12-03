@@ -316,6 +316,36 @@ a DigestInfo prefix, anything else none); its length check is on the low word on
 while the compare `0x23500` counts the full 64 bits (its callers pass bounded lengths); the
 correction loop of `0x24870` (`0x24a90`-`0x24a98`) has no evident termination bound.
 
+## D21 (low): 0x65 exports the revocation list without checking the kernel's buffer size
+The revocation lists live in D0 (S0 = r2 + 0x1_6300, 0x2_0000 bytes, crypted view of PA
+0x1ef_0000) and D1 (S1, 0x8000 bytes, hashed HV memory at 0x64_01f1_0000), with a length (+0x14)
+and version (+0x18). Verified by reading and by the proofs (2026-12-03, `specs/revlist.pcvs`):
+- **Overrun.** 0x65 (`0x2dfe0`) checks the kernel's size r4 (0x150 <= r4 <= 0x2_0000, 16-aligned)
+  and forms a crypted view of r27 = roundup(r4, 128) bytes, then copies S0's length of D0 into it
+  (memcpy `0x2e080`, up to 0x2_0000 bytes) and seals that length in place (`0x2e0d4`, RevSeal:
+  RNG IV, AES-CBC, wrapped key), with no comparison of S0's length and r4. A kernel passing r4 =
+  0x150 makes the HV write up to 0x2_0000 - 0x180 bytes past its buffer through the crypted view:
+  over the kernel's other memory, or (D14) hashed HV data, or past PA 0x2000_0000 (not
+  established). Only r27 bytes are copied back. The proof fails at `0x2e0d4` (RevSeal's view
+  bound) and at the memcpy `0x2e080`. The model takes a crypted view as free (A3) only inside
+  its 2^40 window. The view's bits 39:30 are random (KPage, `0x3300`-`0x330c`), and S0's length
+  is unbounded in the model, so the copy could leave the window there. In reality the length is
+  at most 0x2_0000: its writers are the install `0x2d7a8`, which requires the blob to fit S0's
+  capacity (0x63 and 0x64 establish this at their verified calls), and 0x63's failure path (0).
+  So the view stays in its window.
+- **No lock.** 0x63, 0x64 and their install `0x2d7a8` write S's length and version, and D, with
+  no lock. Two racing 0x64 can leave one list's version with another's body; 0x63's S1 path
+  writes D1, hashed HV memory. The HV itself reads D only to export it (0x65), so no HV decision
+  depends on it.
+- **Observations, not judged.** 0x63's failure path zeroes D's header and sets the version to
+  0xffffffff (`0x2de2c`-`0x2de40`): every later load fails its version check. A sealed blob's
+  block [+0x140, +0x150) (the kernel's r5 and the update sequence r2 + 0x1_6620, which 0x63 checks
+  for S0) is AES-CBC encrypted but outside the SHA-1/RSA check (`0x2d400` hashes [+0x150, +len)
+  only): flipping IV bits (+0x120) sets it at will. 0x64 accepts any older distribution blob at
+  boot anyway (version > 0; no version check if EA 0x30 & 4).
+- The kernel's r4 is checked on its low word only (`cmplw` at `0x2deb4`, `0x2e024`) but passed
+  whole; every use counts the low word (AES-CBC, SHA-1 `0x22c5c`, memset `0xad48`): no effect.
+
 ## Decisions (user)
 - JP and JH stay invariants; D2 and D4 are their known violations.
 - No assumption about image placement is added to exclude D4.

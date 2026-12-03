@@ -1,0 +1,259 @@
+# The revocation lists (0x63 load, 0x64 install, 0x65 export): descriptors S0 = r2 + 0x1_6300 and
+# S1 = r2 + 0x1_6340 (pointer D, D + 0x150, capacity: boot facts, written only by the init
+# 0x2dbd8; then the length +0x14 and the version +0x18). D0 = 0x8000_0300_01ef_0000 (a crypted
+# view, free memory, A3), capacity 0x2_0000; D1 = 0x64_01f1_0000 (hashed HV memory), 0x8000. No
+# lock guards S or D: each spec is expected to FAIL at its stores into S, and into D1
+# (tests/expected.txt). A blob in the kernel's buffer (its crypted view, KPage): +0 magic, +0xc
+# SHA-1 of [+0x150, +len), +0x20 RSA signature, +0x120 IV, +0x130 wrapped key, [+0x140, +0x150)
+# CBC-encrypted (unauthenticated), +0x150 length, +0x154 version (FINDINGS D21).
+
+# 0x2d400 (blob, data r4, length r5): SHA-1 of the data (ShaD) to its frame, compared with blob +
+# 0xc (Cmp); then the signature blob + 0x20 checked (RsaVerify) under the key for magic CRLP or
+# CRLL (either of two for CRLL). Loads only, besides its frame. Returns 0 if valid.
+routine RevMac @ 0x2d400
+  range 0x2d400 0x2d518
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x2d408
+  calls Check204 ShaD Cmp RsaVerify
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6978)) == 0
+  requires 0x1410 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires CView(r3, 0x150)
+  frame    0x90
+  hole     RealAddr(r1 - 0xf90), 0xf90   # and RsaVerify's stack below the frame
+  buffer   -0x40 0x14   # the digest
+  reveal   RealAddr, LockBit, ValidH1, StackR, InStack, InR, CView, StoreT, FreeStoreT, FreeStore, InHole, Stable, Boot
+
+# 0x2d520 (blob r3 of r4 bytes, 0x150 <= r4): unwraps the blob's key (+0x130, AES under the HV key
+# at EA 0x54), decrypts [+0x140, +0x150) and [+0x150, +r4) in place (AES-CBC, IV +0x120 copied to
+# its frame), then RevMac. 0x2d6d0: the same with the HV key at EA 0x20 (blobs it sealed).
+routine RevOpen @ 0x2d520
+  range 0x2d520 0x2d5f4
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x2d528
+  calls Check204 AesKeyD AesBlockD AesCbcD RevMac
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6978)) == 0
+  requires 0x1610 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires CView(r3, r4 & 0xffff_ffff) && 0x150 <= r4 & 0xffff_ffff <= 0x2_0000   # the low word counts (AES-CBC, SHA-1)
+  isolate   # batches of cheap goals time out together
+  frame    0x200
+  hole     RealAddr(r1 - 0x1190), 0x1190
+  buffer   -0x1b0 0x160   # the AES context
+  buffer   -0x50 0x20     # the IV, the key
+  hint 0x2d5b0 CViewBuf(h1, own, r31, r4_0 & 0xffff_ffff, 0x140, 0x10);
+  hint 0x2d5cc CViewBuf(h1, own, r31, r4_0 & 0xffff_ffff, 0x150, (r4_0 - 0x150) & 0xffff_fff0);
+  reveal   RealAddr, LockBit, ValidH1, StackR, InStack, InR, CView, StoreT, FreeStoreT, FreeStore, InHole, Stable, Boot
+loop 0x2d584
+  invariant r1 == r1_0 - 0x200 && r10 - (r31 + 0x120) == 0x10 - CTR && r9 - (r1 + 0x1b0) == 0x10 - CTR && CTR - 1 < 0x10
+  invariant r31 == r3_0 && r29 == r4_0 - 0x150 && r30 == r3_0 + 0x150
+  ghost    own == own_0
+
+routine RevOpenL @ 0x2d6d0
+  range 0x2d6d0 0x2d7a4
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x2d6d8
+  calls Check204 AesKeyD AesBlockD AesCbcD RevMac
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6978)) == 0
+  requires 0x1610 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires CView(r3, r4 & 0xffff_ffff) && 0x150 <= r4 & 0xffff_ffff <= 0x2_0000   # the low word counts (AES-CBC, SHA-1)
+  isolate   # batches of cheap goals time out together
+  frame    0x200
+  hole     RealAddr(r1 - 0x1190), 0x1190
+  buffer   -0x1b0 0x160
+  buffer   -0x50 0x20
+  hint 0x2d760 CViewBuf(h1, own, r31, r4_0 & 0xffff_ffff, 0x140, 0x10);
+  hint 0x2d77c CViewBuf(h1, own, r31, r4_0 & 0xffff_ffff, 0x150, (r4_0 - 0x150) & 0xffff_fff0);
+  reveal   RealAddr, LockBit, ValidH1, StackR, InStack, InR, CView, StoreT, FreeStoreT, FreeStore, InHole, Stable, Boot
+loop 0x2d728
+  invariant r1 == r1_0 - 0x200 && r10 - (r31 + 0x120) == 0x10 - CTR && r9 - (r1 + 0x1b0) == 0x10 - CTR && CTR - 1 < 0x10
+  invariant r31 == r3_0 && r29 == r4_0 - 0x150 && r30 == r3_0 + 0x150
+  ghost    own == own_0
+
+# 0x2d5f8 (blob r3 of r4 bytes): a random IV to +0x120 (RngD) and its copy, a random key to its
+# frame, AES-CBC encryption of [+0x140, +0x150) and [+0x150, +r4) in place, the key wrapped under
+# the HV key at EA 0x20 to +0x130 (AesBlockD).
+routine RevSeal @ 0x2d5f8
+  range 0x2d5f8 0x2d6c8
+  range 0xa858 0xa870
+  inline 0xa808 0xa81c 0x2d600
+  calls Check204 RngD AesKeyD AesBlockD AesCbcD
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r28 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6a90)) == 0
+  requires 0x550 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires CView(r3, r4 & 0xffff_ffff) && 0x150 <= r4 & 0xffff_ffff <= 0x2_0000   # the low word counts (AES-CBC, SHA-1)
+  isolate   # batches of cheap goals time out together
+  frame    0x200
+  hole     RealAddr(r1 - 0x350), 0x350
+  buffer   -0x1b0 0x160
+  buffer   -0x50 0x20
+  hint 0x2d628 { CViewBuf(h1, own, r31, r28 & 0xffff_ffff, 0x120, 0x10); assert 0x400 < r3 - r1; }   # the blob is not in the frame
+  hint 0x2d67c CViewBuf(h1, own, r31, r28 & 0xffff_ffff, 0x140, 0x10);
+  hint 0x2d698 CViewBuf(h1, own, r31, r28 & 0xffff_ffff, 0x150, (r28 - 0x150) & 0xffff_fff0);
+  hint 0x2d6b8 CViewBuf(h1, own, r31, r28 & 0xffff_ffff, 0x130, 0x10);
+  reveal   RealAddr, LockBit, ValidH1, StackR, InStack, InR, CView, StoreT, FreeStoreT, FreeStore, InHole, Stable, Boot
+loop 0x2d638
+  invariant r1 == r1_0 - 0x200 && r30 - (r31 + 0x120) == 0x10 - CTR && r10 - (r1 + 0x1c0) == 0x10 - CTR && CTR - 1 < 0x10
+  invariant r31 == r3_0 && r28 == r4_0 && r29 == r3_0 + 0x150
+  ghost    own == own_0
+
+# 0x2d7a8 (descriptor S r3, blob r4, its length r5): the blob's header (0x150) copied to its frame
+# (MemcpyF), its bytes +4..+8 replaced by 5 bytes of the key area (B + 0x9ca), +0x9..+0xb and
+# +0x120..+0x150 zeroed; the header, then [+0x150, +0x150 + r5), copied into D (Memcpy), S's
+# length (+0x14) and version (+0x18, D + 0x154) set, the rest of D up to the capacity zeroed
+# (Memset). Expected to FAIL at its two stores into S (no lock); RevInstall (S0 or S1, for 0x63)
+# also at the three writes into D1 (hashed HV memory, no lock); RevInstall0 (S0 only, for 0x64)
+# at the stores into S only.
+routine RevInstall @ 0x2d7a8
+  range 0x2d7a8 0x2d898
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x2d7b0
+  calls Check204 MemcpyF Memcpy Memset
+  callas 0x2d7d4 MemcpyF
+  callas 0x2d848 Memcpy
+  callas 0x2d85c Memcpy
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x400 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires BootFacts(mem) && CView(r4, r5 + 0x150)
+  requires (r3 == r2 + 0x1_6300 && r5 <= 0x2_0000 - 0x150) || (r3 == r2 + 0x1_6340 && r5 <= 0x8000 - 0x150)
+  isolate   # batches of cheap goals time out together
+  frame    0x1d0
+  hole     RealAddr(r1 - 0x1d8), 0x1d8   # and Memcpy's below the frame
+  buffer   -0x180 0x150   # the header
+  buffer   -0x60 0x30
+  hint 0x2d7e4 { BootKept(h1, RealAddr(r1_0 - 0x1d8), 0x1d8, mem_0, mem); reveal BootFacts(); }
+  hint 0x2d808 { BootKept(h1, RealAddr(r1_0 - 0x1d8), 0x1d8, mem_0, mem); reveal BootFacts(); }
+  hint 0x2d848 if r3 == 0x8000_0300_01ef_0000 { D0Buf(h1, own, r3, 0x150); }
+  hint 0x2d84c { BootKept(h1, RealAddr(r1_0 - 0x1d8), 0x1d8, mem_0, mem); reveal BootFacts(); }
+  hint 0x2d85c if r3 == 0x8000_0300_01ef_0150 { D0Buf(h1, own, r3, r5 & 0xffff_ffff); }
+  hint 0x2d860 { BootKept(h1, RealAddr(r1_0 - 0x1d8), 0x1d8, mem_0, mem); reveal BootFacts(); }
+  hint 0x2d868 { BootKept(h1, RealAddr(r1_0 - 0x1d8), 0x1d8, mem_0, mem); reveal BootFacts(); }
+  hint 0x2d888 if r31 == r2 + 0x1_6300 { D0Buf(h1, own, r3, r5); }
+  reveal   RealAddr, LockBit, ValidH1, StackR, InStack, InR, CView, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, LockWord, OwnedCell
+loop 0x2d7f0
+  invariant r1 == r1_0 - 0x1d0 && r11 - 0x76_01ee_09ca == 5 - CTR && r9 - (r1 + 0x54) == 5 - CTR && CTR - 1 < 5
+  invariant r31 == r3_0 && r29 == r4_0 && r30 == r5_0
+  ghost    own == own_0
+
+routine RevInstall0 @ 0x2d7a8
+  range 0x2d7a8 0x2d898
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x2d7b0
+  calls Check204 MemcpyF Memcpy Memset
+  callas 0x2d7d4 MemcpyF
+  callas 0x2d848 Memcpy
+  callas 0x2d85c Memcpy
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x400 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires BootFacts(mem) && CView(r4, r5 + 0x150)
+  requires r3 == r2 + 0x1_6300 && r5 <= 0x2_0000 - 0x150
+  isolate   # batches of cheap goals time out together
+  frame    0x1d0
+  hole     RealAddr(r1 - 0x1d8), 0x1d8   # and Memcpy's below the frame
+  buffer   -0x180 0x150   # the header
+  buffer   -0x60 0x30
+  hint 0x2d7e4 { BootKept(h1, RealAddr(r1_0 - 0x1d8), 0x1d8, mem_0, mem); reveal BootFacts(); }
+  hint 0x2d808 { BootKept(h1, RealAddr(r1_0 - 0x1d8), 0x1d8, mem_0, mem); reveal BootFacts(); }
+  hint 0x2d848 if r3 == 0x8000_0300_01ef_0000 { D0Buf(h1, own, r3, 0x150); }
+  hint 0x2d84c { BootKept(h1, RealAddr(r1_0 - 0x1d8), 0x1d8, mem_0, mem); reveal BootFacts(); }
+  hint 0x2d85c if r3 == 0x8000_0300_01ef_0150 { D0Buf(h1, own, r3, r5 & 0xffff_ffff); }
+  hint 0x2d860 { BootKept(h1, RealAddr(r1_0 - 0x1d8), 0x1d8, mem_0, mem); reveal BootFacts(); }
+  hint 0x2d868 { BootKept(h1, RealAddr(r1_0 - 0x1d8), 0x1d8, mem_0, mem); reveal BootFacts(); }
+  hint 0x2d888 if r31 == r2 + 0x1_6300 { D0Buf(h1, own, r3, r5); }
+  reveal   RealAddr, LockBit, ValidH1, StackR, InStack, InR, CView, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, LockWord, OwnedCell
+loop 0x2d7f0
+  invariant r1 == r1_0 - 0x1d0 && r11 - 0x76_01ee_09ca == 5 - CTR && r9 - (r1 + 0x54) == 5 - CTR && CTR - 1 < 5
+  invariant r31 == r3_0 && r29 == r4_0 && r30 == r5_0
+  ghost    own == own_0
+
+# 0x64 (stub 0xb300, K = 0x128 -> far 0x2de70, HvxRevokeSave): for a 64 KB-aligned kernel buffer
+# r3 of r4 bytes (16-aligned, 0x150 <= r4 <= 0x2_0000), its crypted view (KPage) is opened
+# (RevOpen, the distribution key at EA 0x54); if its length word is r4 - 0x150 and (EA 0x30 & 4,
+# or its version exceeds S0's) it is installed into S0 (RevInstall0), +0x140 := r5, +0x14f := the
+# update sequence (+1 if SetBump), and sealed again (RevSeal, the local key at EA 0x20). The view
+# is cleared on failure (Memset) and copied back (KPageOut).
+routine H64 @ 0xb300
+  range 0xb300 0xb304
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x2de70 0x2dfdc
+  range 0xa850 0xa870
+  inline 0xa800 0xa81c 0x2de78
+  implements Handler
+  calls RmiSet KPage RevOpen MemsetA KPageOut SetBump RevInstall0 RevSeal
+  stops 0x218
+  jumps 0x7d4 0x2de70
+  frame 0x90
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xafa8), 4) == 0x2de70; }
+  hint 0x2df40 CViewBuf(h1, own, r3, r26, 0, r5 & 0xffff_ffff);
+  hint 0x2df94 BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem);
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, CView
+
+# 0x63 (stub 0xb2f8, K = 0x124 -> far 0x2dc90, HvxRevokeLoad): r5 != 0 selects S0 (a blob this
+# HV sealed: RevOpenL; then +0x140 must be r5 and +0x14f the update sequence, or that + 1 when EA 6
+# allows, Flags then clears 0x200000), r5 == 0 S1 (a distribution blob: RevOpen); for a 64 KB-
+# aligned kernel buffer r3 of r4 bytes (16-aligned, 0x150 <= r4 <= the capacity) whose length word
+# is r4 - 0x150 and whose version exceeds S's, installs it (RevInstall). On failure: D's header
+# zeroed and S's version := 0xffffffff (no lock: expected FAIL at 0x2de40, and at 0x2de38 for D1).
+routine H63 @ 0xb2f8
+  range 0xb2f8 0xb2fc
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x2dc90 0x2de6c
+  range 0xa848 0xa870
+  inline 0xa7f8 0xa81c 0x2dc98
+  implements Handler
+  calls RmiSet KPage RevOpenL RevOpen Memset MemsetA KPageOut Flags RevInstall
+  callas 0x2de20 MemsetA
+  callas 0x2de38 Memset
+  stops 0x218
+  jumps 0x7d4 0x2dc90
+  frame 0xa0
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xafa4), 4) == 0x2dc90; }
+  hint 0x2de20 CViewBuf(h1, own, r3, r24, 0, r5 & 0xffff_ffff);
+  hint 0x2dde0 BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem);
+  hint 0x2de38 if r3 == 0x8000_0300_01ef_0000 { D0Buf(h1, own, r3, 0x150); }
+  hint 0x2de10 BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem);
+  hint 0x2de30 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, CView
+
+# 0x65 (stub 0xb308, K = 0x12c -> far 0x2dfe0, HvxRevokeUpdate): for a 64 KB-aligned kernel buffer
+# r3 of r4 bytes (16-aligned, 0x150 <= r4 <= 0x2_0000), its crypted view (KPage, r27 =
+# roundup(r4, 128) bytes); if S0 holds a list (D0's word 0 and S0's length nonzero), copies S0's
+# length of D0 into the view (Memcpy), resets +4..+0xb, sets +0x140 := r5 and +0x14f, and seals
+# S0's length of it (RevSeal); else clears r4 bytes. S0's length is not compared with r4 (FINDINGS
+# D21): expected to FAIL at the seal 0x2e0d4 (its blob not known to lie in the view; the memcpy
+# 0x2e080 overruns too, but into crypted memory, free in the model, A3).
+routine H65 @ 0xb308
+  range 0xb308 0xb30c
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x2dfe0 0x2e11c
+  range 0xa854 0xa870
+  inline 0xa804 0xa81c 0x2dfe8
+  implements Handler
+  calls RmiSet KPage Memcpy SetBump RevSeal MemsetA KPageOut
+  stops 0x218
+  jumps 0x7d4 0x2dfe0
+  frame 0x80
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xafac), 4) == 0x2dfe0; }
+  hint 0x2e058 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e080 CryptBuf(h1, own, r3, r5 & 0xffff_ffff);   # fails: S0's length is unbounded in the model (D21)
+  hint 0x2e0f0 CViewBuf(h1, own, r3, r27, 0, r5 & 0xffff_ffff);
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, CView

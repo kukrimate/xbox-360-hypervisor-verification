@@ -1,0 +1,40 @@
+# The revocation list R = B + 0x8000 (pointer at r2 + 0x1_6328, a boot fact; lock word R, its cells
+# [R + 4, R + 0x1c + 0x3e80) owned by it: platform/Hv.dfy, SPEC §5.5).
+
+# 0x48 (stub 0xb320, K = 0x138 -> far 0x2d0f8, HvxSetRevocationList): for r4 = 0x1a8, copies the
+# kernel's 0x1a8-byte header (KBuf) into its frame; its word 0 must be 0 and its total length
+# (+0x114) at most 0x3e80 and a multiple of 20. Under R's lock: clears the flag 0x10000 (Flags),
+# sets R + 0x14 and R + 0x18, copies up to 0x12 kernel chunks (pointers and lengths in the header,
+# each KBuf, their sum the total) to R + 0x1c (memcpy), hashes R + 4, the header's 16 bytes at
+# +0x104 and the list (SHA-1), and checks the header's signature (+4, 0x100 bytes) under the image
+# key at r2 + 0x1_10f8, or that at r2 + 0x1_0be8 if its size word is 0x20 (RsaVerify). If valid,
+# sets the flag 0x10000; else clears R + 0x14, R + 0x18 and the list (memset 0x3e80).
+routine H48 @ 0xb320
+  range 0xb320 0xb324
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x2d0f8 0x2d308
+  range 0xa84c 0xa870
+  inline 0xa7fc 0xa81c 0x2d100
+  implements Handler
+  calls Check204 KBuf MemcpyF Memcpy Lock Release Flags ShaD RsaVerify Memset
+  callas 0x2d140 MemcpyF
+  callas 0x2d20c Memcpy
+  stops 0x218
+  jumps 0x7d4 0x2d0f8
+  frame 0x260
+  buffer -0x210 0x1a8   # the header
+  buffer -0x60 0x14     # the digest
+  keep 0xfc 4 0x2d164 0x2d250   # the total, checked at 0x2d164, read again at 0x2d1bc, 0x2d1c4
+  hint 0x2d20c RevBuf(h1, own, r3, r5 & 0xffff_ffff);
+  hint 0x2d2b8 RevBuf(h1, own, r3, r5);
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xafb8), 4) == 0x2d0f8; }
+  hint 0x2d18c { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x2d1a0 BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem);
+  hint 0x2d2e8 BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem);
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+loop 0x2d1c8   # the chunks: r27 the next byte of the list, r28 the bytes left
+  invariant r1 == r1_0 - 0x260 && r29 <= 0x12 && r25 == 0 && r30 == 0x76_01ee_8000 && r26 == 0x76_01ee_801c
+  invariant r27 - r26 <= 0x3e80 && r28 <= 0x3e80 - (r27 - r26)
+  ghost    own == own_0 | 0x8000

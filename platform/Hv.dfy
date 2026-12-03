@@ -22,7 +22,9 @@ predicate Stable(a: bv64) {
 predicate Boot(a: bv64) {
   InR(a, 0x102_0001_62d0, 0x102_0001_62d8) || InR(a, 0x102_0001_6660, 0x102_0001_6668) ||
   InR(a, 0x102_0001_63c0, 0x102_0001_63c8) || InR(a, 0x102_0001_6628, 0x102_0001_6638) ||
-  InR(a, 0x102_0001_6398, 0x102_0001_63a0)
+  InR(a, 0x102_0001_6398, 0x102_0001_63a0) || InR(a, 0x102_0001_6328, 0x102_0001_6330) ||
+  // the revocation lists' descriptors S0, S1 (pointer, pointer + 0x150, capacity; SPEC §5.5)
+  InR(a, 0x102_0001_6300, 0x102_0001_6314) || InR(a, 0x102_0001_6340, 0x102_0001_6354)
 }
 
 predicate ValidH1(h1: bv64) { h1 & !0xe000 == 0x6a_01f6_0000 }
@@ -38,15 +40,18 @@ predicate StackR(h1: bv64, a: bv64) {
 
 predicate LockWord(a: bv64) {
   var off := a & 0xfffc;
-  a & !0xffff == 0x102_0001_0000 &&
-  (off == 0x62c0 || off == 0x62c4 || off == 0x62f8 || off == 0x65e0 || off == 0x6610 ||
-   off == 0x665c || off == 0x6668 || off == 0x6920 || off == 0x6978 || off == 0x6a90 ||
-   off == 0x6a98 || off == 0x6aa8 || off == 0x6ae0 || off == 0x6e50 || off == 0x6e54)
+  (a & !0xffff == 0x102_0001_0000 &&
+   (off == 0x62c0 || off == 0x62c4 || off == 0x62f8 || off == 0x65e0 || off == 0x6610 ||
+    off == 0x665c || off == 0x6668 || off == 0x6920 || off == 0x6978 || off == 0x6a90 ||
+    off == 0x6a98 || off == 0x6aa8 || off == 0x6ae0 || off == 0x6e50 || off == 0x6e54)) ||
+  // the revocation list's lock R = B + 0x8000 (its pointer r2 + 0x1_6328 a boot fact; SPEC §5.5)
+  a & !0x3 == 0x176_01ee_8000
 }
 
 function LockBit(a: bv64): bv16 {
   var off := a & 0xfffc;
-  if off == 0x62c0 then 0x1 else if off == 0x62c4 then 0x2 else if off == 0x62f8 then 0x4
+  if a & !0x3 == 0x176_01ee_8000 then 0x8000
+  else if off == 0x62c0 then 0x1 else if off == 0x62c4 then 0x2 else if off == 0x62f8 then 0x4
   else if off == 0x65e0 then 0x8 else if off == 0x6610 then 0x10 else if off == 0x665c then 0x20
   else if off == 0x6668 then 0x40 else if off == 0x6920 then 0x80 else if off == 0x6978 then 0x100
   else if off == 0x6a90 then 0x200 else if off == 0x6a98 then 0x400 else if off == 0x6aa8 then 0x800
@@ -64,6 +69,9 @@ function OwnNext(pc: bv64, reserve: bv64, r3: bv64, o: bv16): bv16 {
 }
 
 predicate OwnedCell(o: bv16, a: bv64) {
+  // the revocation list [R + 4, R + 0x1c + 0x3e80) under its lock R = B + 0x8000: written only by
+  // 0x48 (0x2d0f8) and 0x2d310 (the RNG into R + 4), both holding R (SPEC §5.5)
+  (o & 0x8000 != 0 && 0x176_01ee_8004 <= a && a < 0x176_01ee_be9c) ||
   (o & 0x2000 != 0 && 0x102_0001_6ba0 <= a && a < 0x102_0001_6e50) ||
   (o & 0x2 != 0 && 0x164_01f1_8678 <= a && a < 0x164_01f1_8680) ||
   // the settings mirror in the status page P (+0x614, +0x638-0x650, +0x700-0x780; P's pointer at
@@ -88,6 +96,7 @@ predicate OwnedCell(o: bv16, a: bv64) {
 // an interval of owned cells [lo, lo + n), for stores by a callee given the range (`writes`):
 // each byte is an OwnedCell (proved by RangeStoreOwned), so the list may only be smaller than OwnedCell's
 predicate OwnedRange(o: bv16, lo: bv64, n: bv64) {
+  (o & 0x8000 != 0 && 0x176_01ee_8004 <= lo && lo <= 0x176_01ee_be9c && n <= 0x176_01ee_be9c - lo) ||
   (o & 0x2000 != 0 && 0x102_0001_6ba0 <= lo && lo <= 0x102_0001_6e50 && n <= 0x102_0001_6e50 - lo) ||
   (o & 0x2000 != 0 && 0x102_0001_000c <= lo && lo <= 0x102_0001_0020 && n <= 0x102_0001_0020 - lo) ||
   (o & 0x2 != 0 && 0x164_01f1_8678 <= lo && lo <= 0x164_01f1_8680 && n <= 0x164_01f1_8680 - lo) ||
@@ -528,6 +537,20 @@ lemma KeptCall(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, m0: Mem, m1
   ensures Kept(h1, lo, len, m0, m2)
 { reveal Kept(); }
 
+// a callee's stack hole [RealAddr(x), n) inside the routine's [RealAddr(y), m), from EA arithmetic:
+// both in the thread's 8 KB block, below 2^40, where RealAddr adds 2^40. Discharges KeptCall's
+// quantified precondition once (pcvr emits it at stack-hole calls; doc/pcvr-design.md §16): left to
+// Z3 at each call it was heavy-tailed (0x2d520 at 0x2d570: 1.6M for four seeds, 164M and 360M for two)
+lemma HoleInStack(h1: bv64, x: bv64, n: bv64, y: bv64, m: bv64)
+  requires ValidH1(h1)
+  requires y - h1 < 0x2000 && m <= 0x2000 - (y - h1)
+  requires x - y <= m && n <= m - (x - y)
+  ensures forall a: bv64 :: StackR(h1, a) && a - RealAddr(x) < n ==> a - RealAddr(y) < m
+{
+  assert RealAddr(x) == x + 0x100_0000_0000;
+  assert RealAddr(y) == y + 0x100_0000_0000;
+}
+
 // ---- a contract with two holes (`hole2`, doc/pcvr-design.md §11): an assumed callee that writes
 // its stack and one more range, e.g. a block cipher's output in its caller's frame ----
 opaque ghost predicate Kept2(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, m0: Mem, m: Mem) {
@@ -559,7 +582,12 @@ lemma KeptCall2(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, lo3: bv64,
 ghost predicate BootFacts(m: Mem) {
   Load(m, 0x102_0001_62d0, 8) == 0x64_01f1_8000 && Load(m, 0x102_0001_6660, 8) == 0x76_01ee_fc00 &&
   Load(m, 0x102_0001_63c0, 8) == 0x76_01ee_0000 && Load(m, 0x102_0001_6630, 8) == 0x76_01ee_fd80 &&
-  Load(m, 0x102_0001_6628, 8) == 0x76_01ee_f800 && Load(m, 0x102_0001_6398, 8) == 0x76_01ee_4000
+  Load(m, 0x102_0001_6628, 8) == 0x76_01ee_f800 && Load(m, 0x102_0001_6398, 8) == 0x76_01ee_4000 &&
+  Load(m, 0x102_0001_6328, 8) == 0x76_01ee_8000 &&
+  Load(m, 0x102_0001_6300, 8) == 0x8000_0300_01ef_0000 && Load(m, 0x102_0001_6308, 8) == 0x8000_0300_01ef_0150 &&
+  Load(m, 0x102_0001_6310, 4) == 0x2_0000 &&
+  Load(m, 0x102_0001_6340, 8) == 0x64_01f1_0000 && Load(m, 0x102_0001_6348, 8) == 0x64_01f1_0150 &&
+  Load(m, 0x102_0001_6350, 4) == 0x8000
 }
 lemma BootKept(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem)
   requires Kept(h1, lo, len, m0, m) && BootFacts(m0)
@@ -651,6 +679,22 @@ lemma FreeBuf(h1: bv64, own: bv16, d: bv64, n: bv64)
   requires RangeFree(h1, d, n) && RealAddr(d) + n <= 0x100_0000_0000
   ensures BufOK(h1, own, d, n)
 {}
+// a range of the revocation list R + 4.. under its lock (0x48's memcpy and memset)
+lemma RevBuf(h1: bv64, own: bv16, d: bv64, n: bv64)
+  requires own & 0x8000 != 0 && 0x76_01ee_8004 <= d && d <= 0x76_01ee_be9c && n <= 0x76_01ee_be9c - d
+  ensures BufOK(h1, own, d, n) && RangeOK(h1, own, d, n)
+{ reveal RealAddr(); }
+// a range of the revocation list D0 (S0's buffer: a crypted view, A3; SPEC §5.5)
+lemma D0Buf(h1: bv64, own: bv16, d: bv64, n: bv64)
+  requires 0x8000_0300_01ef_0000 <= d && d <= 0x8000_0300_01f1_0000 && n <= 0x8000_0300_01f1_0000 - d
+  ensures BufOK(h1, own, d, n) && RangeOK(h1, own, d, n)
+{ reveal RangeFree(); reveal RealAddr(); }
+// a range of a crypted-view EA (selector 3) inside its 2^40 window may be written by an assumed
+// routine (A3). The window bound is needed: KPage's views have random bits 39:30 (0x3300-0x330c)
+lemma CryptBuf(h1: bv64, own: bv16, d: bv64, n: bv64)
+  requires d >> 40 == 0x80_0003 && (d & 0xff_ffff_ffff) + n <= 0x100_0000_0000
+  ensures BufOK(h1, own, d, n)
+{ reveal RangeFree(); reveal RealAddr(); }
 lemma RawBuf(h1: bv64, own: bv16, d: bv64, n: bv64, p: bv64)
   requires d == 0x8000_0000_0000_0000 | p && p <= 0x2000_0000 && n <= 0x2000_0000 - p
   ensures BufOK(h1, own, d, n)

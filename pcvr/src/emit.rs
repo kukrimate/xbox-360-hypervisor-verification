@@ -16,6 +16,23 @@ use crate::spec::{idents, subst, Routine};
 use crate::ssa::{self, SV};
 use crate::structure::{self, Code};
 
+/// Ends the assertion batch after a store's guarantee goal (StoreOK, StoreV, FrameStore,
+/// RangeStore): conjoined with the store's frame and Kept goals in one batch it was unstable
+/// (H1f at 0x31e58: 13-24M alone, 692M with one random seed when conjoined; design §16).
+const SPLIT_GUAR: &str = "  assert {:split_here} true;";
+
+/// The argument X of a hole's start written `RealAddr(X)`, if it is written so.
+fn real_arg(t: &str) -> Option<&str> {
+    let x = t.trim().strip_prefix("RealAddr(")?.strip_suffix(')')?;
+    // the parentheses balance inside: the outer pair is RealAddr's own
+    let mut d = 0i32;
+    for ch in x.chars() {
+        d += match ch { '(' => 1, ')' => -1, _ => 0 };
+        if d < 0 { return None; }
+    }
+    (d == 0).then_some(x)
+}
+
 fn name(x: &SV) -> String {
     let (v, k) = x;
     match v {
@@ -159,6 +176,10 @@ struct KeepE {
     i: usize,
     k: u64,
     sz: u64,
+    /// the instruction (image offset) from which the fact is no longer carried: in its block from
+    /// it on, and in every block reachable from that block (`after`)
+    to: u64,
+    after: BTreeSet<usize>,
     blk: usize,
     dom: BTreeSet<usize>,
     active: bool,
@@ -230,6 +251,7 @@ impl W<'_> {
                     "{".to_string(),
                     format!("  var ea: bv64 := {}; var ra := RealAddr(ea); var v: bv64 := {};", e(self, ea), e(self, v)),
                     format!("  assert StoreV({own}, ra, {n}, v);  // Guar, value-checked"),
+                    SPLIT_GUAR.to_string(),
                     if self.lifted { format!("  assert {nn}_Out(ra, {n}, r1_0);  // misses the frame") } else { String::new() },
                     format!("  KeptStoreV(h1, {own}, {hl}, {hn}, mem_0, {}, ra, {n}, {n}, v);", name(mem)),
                     format!("  {} := Store({}, ra, {n}, v);", name(out), name(mem)),
@@ -256,6 +278,7 @@ impl W<'_> {
                     "{".to_string(),
                     format!("  var ea: bv64 := {}; var ra := RealAddr(ea); var v: bv64 := {};", e(self, ea), e(self, v)),
                     format!("  {g}  // Guar"),
+                    SPLIT_GUAR.to_string(),
                     if self.lifted { format!("  assert {nn}_Out(ra, {n}, r1_0);  // misses the frame") } else { String::new() },
                     if self.vector {
                         format!("  KeptVStore(h1, 0x{pc:x}, {own}, mem_0, {}, ra, {n}, {n}, v);", name(mem))
@@ -290,6 +313,7 @@ impl W<'_> {
                         Some((d, wn)) => format!("  RangeStore(h1, {d}, {wn}, {} & !127, 128, 0x{pc:x}, {own});  // Guar", e(self, ea)),
                         None => format!("  assert StoreOK(h1, 0x{pc:x}, {own}, {hl}, {hn}, line, 128) by {{ reveal StoreOK(); }}  // Guar"),
                     },
+                    SPLIT_GUAR.to_string(),
                     if self.lifted { format!("  assert {nn}_Out(line, 128, r1_0);  // misses the frame") } else { String::new() },
                     if self.vector {
                         format!("  KeptVZero(h1, 0x{pc:x}, {own}, mem_0, {}, line, 128);", name(mem))
@@ -336,6 +360,11 @@ impl W<'_> {
                         Some((a, b)) => format!("  var c_lo2: bv64 := {}; var c_len2: bv64 := {};", h(a), h(b)),
                         None => String::new(),
                     },
+                    // a stack hole inside the routine's: its containment by EA arithmetic (HoleInStack)
+                    match (real_arg(&c.hole.0).filter(|x| x.starts_with("r1")), real_arg(&hl)) {
+                        (Some(x), Some(y)) => format!("  HoleInStack(h1, {}, c_len, {y}, {hn});", h(x)),
+                        _ => String::new(),
+                    },
                     format!("  {} := {cn}(h1, {}, {});  // by contract", outs.join(", "), name(ret), args.join(", ")),
                     if c.hole2.is_some() {
                         format!("  KeptCall2(h1, {hl}, {hn}, c_lo, c_len, c_lo2, c_len2, mem_0, {mem_in}, {mem_out}); KeptStackX2(h1, c_lo, c_len, c_lo2, c_len2, {mem_in}, {mem_out});")
@@ -355,7 +384,9 @@ impl W<'_> {
                             .flat_map(|k| holes.iter().map(move |(lo, len)| (k, lo, len)))
                             .map(|(k, lo, len)| format!("Clear({lo}, {len}, RealAddr(r1_0 {} 0x{:x}), 0x{:x})", if *k < 0 { "-" } else { "+" }, k.unsigned_abs(), self.slot_n[k]))
                             .collect();
-                        format!("  assert {};  // the live slots lie outside the callee's hole", each.join(" && "))
+                        // one assert each: as one conjunction, Z3 times out on frames with many
+                        // live slots (0x2d7a8: ten facts, each instant alone; doc/pcvr-design.md §11)
+                        each.iter().map(|e| format!("  assert {e};  // a live slot lies outside the callee's hole")).collect::<Vec<_>>().join("\n")
                     } else {
                         String::new()
                     },
@@ -409,9 +440,19 @@ impl W<'_> {
                 let stmts = self.f.blocks[*b].stmts.clone();
                 self.at_header = self.invs.contains_key(b);
                 for kp in self.keeps.iter_mut() {
-                    kp.active = kp.dom.contains(b) && kp.blk != *b;
+                    kp.active = kp.dom.contains(b) && kp.blk != *b && !kp.after.contains(b);
                 }
                 for s in &stmts {
+                    // from the instruction TO on, the fact is no longer carried
+                    if let S::Comment(c) = s {
+                        if let Some(a) = c.strip_prefix("@0x").and_then(|x| x.split(':').next()).and_then(|x| u64::from_str_radix(x, 16).ok()) {
+                            for kp in self.keeps.iter_mut() {
+                                if (a & 0xffff_ffff) >= kp.to {
+                                    kp.active = false;
+                                }
+                            }
+                        }
+                    }
                     self.stmt(s, pc, ind);
                     if let S::Hint(t, _) = s {
                         for kp in self.keeps.iter_mut() {
@@ -767,7 +808,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     if vmem && !r.keeps.is_empty() {
         return Err(format!("{n}: `keep` is not for interrupt vectors"));
     }
-    for (i, &(k, sz, at)) in r.keeps.iter().enumerate() {
+    for (i, &(k, sz, at, to)) in r.keeps.iter().enumerate() {
         let cap = format!("kp{i} := mem;");
         let blk = fo
             .blocks
@@ -775,7 +816,22 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
             .position(|b| b.stmts.iter().any(|st| matches!(st, S::Hint(t, _) if *t == cap)))
             .ok_or(format!("{n}: keep: no instruction at 0x{at:x} (or it is unreachable)"))?;
         let dom = (0..fo.blocks.len()).filter(|&b| dominates(blk, b)).collect();
-        keeps.push(KeepE { i, k, sz, blk, dom, active: false });
+        let mut after = BTreeSet::new();
+        if to != u64::MAX {
+            let tag = format!("@0x{:x}:", crate::pcode::ea_of(to));
+            let tb = fo
+                .blocks
+                .iter()
+                .position(|b| b.stmts.iter().any(|st| matches!(st, S::Comment(c) if c.starts_with(&tag))))
+                .ok_or(format!("{n}: keep: no instruction at 0x{to:x}"))?;
+            let mut work = fo.blocks[tb].term.succs();
+            while let Some(b) = work.pop() {
+                if after.insert(b) {
+                    work.extend(fo.blocks[b].term.succs());
+                }
+            }
+        }
+        keeps.push(KeepE { i, k, sz, to, after, blk, dom, active: false });
     }
     // inlining: values used once, inside an expression
     let (ex, other) = uses(&fo);
@@ -802,7 +858,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
                 V::Mem if vmem => v.push(format!("MemPostV(mem_0, {})", name(d))),
                 V::Mem => {
                     v.push(format!("MemPost(h1, {hl}, {hn}, mem_0, {})", name(d)));
-                    for kp in keeps.iter().filter(|kp| kp.dom.contains(&bi) && kp.blk != bi) {
+                    for kp in keeps.iter().filter(|kp| kp.dom.contains(&bi) && kp.blk != bi && !kp.after.contains(&bi)) {
                         v.push(kp.inv(&name(d)));
                     }
                 }
@@ -1218,7 +1274,7 @@ pub fn gen_contract(p: &Program, r: &Routine) -> Res<(String, Contract)> {
     if let Some(sa) = r.stackargs {
         stackargs_only(n, r, sa)?;
     }
-    let c = Contract { name: n.clone(), entry: r.entry, params: f, outs: written, saves: r.saves.clone(), hole, hole2: r.hole2.clone(), mentions_mem, stackargs: r.stackargs };
+    let c = Contract { name: n.clone(), entry: crate::pcode::ea_of(r.entry), params: f, outs: written, saves: r.saves.clone(), hole, hole2: r.hole2.clone(), mentions_mem, stackargs: r.stackargs };
     Ok((l.join("\n") + "\n", c))
 }
 

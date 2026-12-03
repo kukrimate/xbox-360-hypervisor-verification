@@ -411,7 +411,12 @@ impl L<'_> {
             return Ok(vec![Stmt::Jump(Target::Stop)]);
         }
         // the contract this routine calls at that entry (several may share it, e.g. a handler and a helper)
-        let callee = self.contracts.values().find(|c| c.entry == tea && self.r.calls.contains(&c.name));
+        // (`callas PC NAME` picks one at a call site: a routine calling memcpy into its frame and
+        // into owned cells)
+        let callee = match self.r.callas.get(&(pc & 0xffff_ffff)) {
+            Some(n) => self.contracts.get(n).filter(|c| c.entry == tea),
+            None => self.contracts.values().find(|c| c.entry == tea && self.r.calls.contains(&c.name)),
+        };
         match callee {
             Some(c) if self.r.calls.contains(&c.name) => {
                 succ.insert(fall);

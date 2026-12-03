@@ -149,7 +149,12 @@ Goals, for every reachable state and every thread:
     when the crypto is (A11 is assumed). The byte-reversing copy `0xb3c0` (`BnSwap`, far `0x21240`,
     a leaf: [r4, r4 + 8 r5)) and the PKCS#1 v1.5 check `0xb3b0` (`Pkcs`, far `0x20468`: its stack
     only, 0x2f8 bytes). Called by `0x38d8` (`RsaVerify`, for 0x35) and 0x3b;
-  - `0xa880` as `MemcpyF`: memcpy (above) into the caller's frame, the destination a second hole.
+  - `0xa880` as `MemcpyF`: memcpy (above) into the caller's frame, the destination a second hole;
+  - far code's direct calls of the same bodies (2026-12-03): SHA-1 `0x22db8` (`ShaD`, as `Sha`),
+    and for the revocation lists AES `0x200f8` (`AesKeyD`), `0x20108` (`AesBlockD`), `0x20128`
+    (`AesCbcD`) and RC4 `0x20060` (`RngD`, as `RngF`); their outputs the caller's frame (a second
+    hole) or `BufOK` memory. SHA-1's update `0x22bd0` and AES-CBC count the low word of a length
+    only (`cmplwi`, `rlwinm` at `0x22c5c`), as memset does (`MemsetA`, §5.4).
 - **A12 proof checking** *(user)*: Dafny 4.11.0, its Boogie, and Z3 4.12.1 as that release bundles
   it (`setup.sh` pins the release by its hash). `run.sh` runs Z3 with `smt.case_split=1` and
   `smt.relevancy=1`. Also trusted:
@@ -489,6 +494,20 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   then `Flags`, `KeyFlags`, `Mirror`) and 0x3b (`0x51b8`, RSA private crypt with a stored key into
   the kernel's buffer: the output is raw memory below 2^40 even when another thread changes key[0]
   in between, FINDINGS D20).
+- VERIFIED (`specs/revoke.pcvs`): 0x48 (`0x2d0f8`, set the image revocation list R = B + 0x8000:
+  the kernel's 0x1a8-byte header copied to its frame, up to 0x12 kernel chunks, at most 0x3e80
+  bytes in all, copied to R + 0x1c under R's own lock, hashed (SHA-1) and checked against the
+  header's RSA signature under either image key; R cleared if invalid).
+- VERIFIED (`specs/revlist.pcvs`): 0x64 (`0x2de70`, install a distribution revocation list into
+  S0 and seal it back to the kernel) and the routines of the revocation lists: `0x2d400`
+  (`RevMac`: SHA-1, then RSA), `0x2d520`/`0x2d6d0` (`RevOpen`/`RevOpenL`: AES unwrap, CBC
+  decrypt, RevMac), `0x2d5f8` (`RevSeal`), and memset for a word-aligned destination and a
+  64-bit count (`MemsetA`: the low word counts, as the handlers pass the kernel's r4 whole).
+- FAILS, only at its lockless writes to the revocation descriptors (§5.5; FINDINGS D21):
+  `0x2d7a8` (`RevInstall0`, S0: at S0 + 0x14 and + 0x18; `RevInstall`, S0 or S1: also its three
+  writes into D1, hashed HV memory), 0x63 (`0x2dc90`, load a sealed or distribution list: at the
+  version := 0xffffffff after a failure, and at D1's header cleared), and 0x65 (`0x2dfe0`, export
+  S0: at the copy `0x2e080` and the seal `0x2e0d4`, whose length is S0's, not the kernel's: D21).
 - FAILS, only at its write into a key slot (the key area's slots are written with no lock, §5.5;
   `specs/keys.pcvs`): 0x33 (`0x7db0`, generate a random key: the RNG call `0x7e74` over the slot).
   Its callee `0x73c0` (`KeyScan`: the key ids' slots scanned, then `Flags`) and `0x7310`
@@ -499,7 +518,7 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   `LineCopy`) and its copy back `0x3358` (`KPageOut`, a tail call), `0x398` (`RmiSet`), the seals
   `0x36a8` (`Seal`, 0x4000 bytes) and `0x6828` (`SetSeal`, 0x400) and the opens `0x3760` (`Open`)
   and `0x6760` (`SetOpen`), each for a `BufOK` blob, and `0x2b70` (`SetBump`, loads only).
-- ASSUMED (the dispatcher's result depends on them): the other 50 distinct targets of the table.
+- ASSUMED (the dispatcher's result depends on them): the other 46 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
   0x6b and others (stores into the key area at 0x76_01ee_0000 through the pointers
   boot writes at r2 + 0x1_63c0..0x1_6660, §5.5: the census finds most of it written with no lock, an
@@ -652,6 +671,7 @@ doc/pcvr-design.md §10), and D.lo/D.hi wait for the monitor invariants.
 | 0x164_01f1_8678-8680 | 0x62c4 (0x2) | user, 2026-11-30 |
 | 0x164_01f1_8614-8618, 0x164_01f1_8638-8650, 0x164_01f1_8700-8780 (P + 0x614, +0x638, +0x700) | 0x62c4 (0x2) | the P census (`tests/pcensus.py`: every store and memcpy/memset through a register loaded from the boot-fact pointer r2 + 0x1_62d0; then every store or copy in the image at those offsets from any base, 2026-12-03): written only by the settings mirror `0x2e4c0` and by `0x27f08` (+0x648), both under 0x62c4; P's initializer `0x2e120` (computes P itself; no caller, the boot path) writes other offsets. Not +0x604: also written without the lock (FINDINGS D17). Added 2026-12-03 for `Mirror`, `DvdVer`. |
 | 0x100_0000_0030-0034 (the flag word at EA 0x30), 0x164_01f1_8610-8614 (P + 0x610) | 0x665c (0x20) | EA 0x30's only store is `0x3860` in `0x3830`, under 0x665c; P + 0x610 is written by `0x3830` (`0x3878`, under 0x665c) and by `0x2e120` (boot only). Added 2026-12-03 for `Flags`. |
+| 0x176_01ee_8004-0xbe9c (the revocation list R + 4, B + 0x8000) | R (0x8000) | the R census of §5.5 (2026-12-03): written only by 0x48 and `0x2d310`, both under the lock word R; added for 0x48. |
 | 0x176_01ee_fc00-0xfd40 (the key table, B + 0xfc00) | 0x6668 (0x40) | written by 0x6a (AES-CTR output) and 0x6b (`stb` at 0x30ce8), both under 0x6668; the census of every key-area pointer finds no other writer (below). Added 2026-12-03 for 0x6a. |
 | 0x102_0001_000c-0x0020 | 0x6e50 (0x2000) | the DVD state written with 0x1_6e10/0x1_6e14 (already cells of 0x6e50) by `0x25138` and `0x25a18`, under 0x6e50 (taken directly, or kept by the conditional acquire `0x25970`); the one unlocked writer `0x26828` has no caller (initialisation). Added 2026-12-03 for 0x2f. |
 | 0x102_0001_66b4, 0x102_0001_66ec (bytes) | 0x6920 (0x80) | D+0x34 of the two region descriptors (§4.3 calls them monitor invariants of the paging lock 0x6920; JD/JA do not constrain +0x34); the only writer, `0x2a0fc` (0x1b), holds 0x6920. Added 2026-12-03 for 0x1b. |
@@ -714,4 +734,21 @@ smaller than the map, never larger. The assumed memcpy (A11) takes the same disj
     exactly at those writes, listed in `tests/expected.txt` with its finding (FINDINGS D5,
     D13-D16), as 0x5d's does. Done for 0x4e, 0x4f, 0x51, 0x54-0x57, 0x59, 0x5b (§5.4).
   Every write is bounded by a constant (slot tables at r2 + 0x1_0e48/0x0ec0 and 0x1_0fa4/0x0fc0,
-  index checks); none is unbounded.
+  index checks); none is unbounded. The Ex vault's slots end at V + 0x3cf0 (the table at r2 +
+  0x1_0fa4/0x1_0fc0, read 2026-12-03), below R.
+- the image revocation list R = B + 0x8000 (2026-12-03): its pointer r2 + 0x1_6328 is written
+  only by `0x2dbd8` (far table 0x34, stub `0xb118`, called only from `0x3020` in `0x2ff0`, called
+  only by the init `0x3100`), with that one value: a boot fact. The word R is a lock (bit 0x8000,
+  taken by `0x1b0`), and [R + 4, R + 0x1c + 0x3e80) are its cells (`OwnedCell`): written only by
+  0x48 (`0x2d1b8`, `0x2d1c0`, memcpy `0x2d20c`, `0x2d2a8`, `0x2d2b0`, memset `0x2d2b8`) and by
+  `0x2d310` (RNG into R + 4), both under it; read by `0x2d370` under it. Census: every load of r2
+  + 0x1_6328 (`0x2d18c`, `0x2d324`, `0x2d388`) and every store through the registers loaded from
+  it, every `bla 0x270` (B), and the five-pointer census above.
+- the revocation descriptors S0 = r2 + 0x1_6300 and S1 = r2 + 0x1_6340 (2026-12-03): pointer D,
+  D + 0x150 and capacity (+0, +8, +0x10) written only by the init `0x2dbd8` (D0 =
+  0x8000_0300_01ef_0000, a crypted view, capacity 0x2_0000; D1 = 0x64_01f1_0000, hashed HV
+  memory, capacity 0x8000): boot facts. The length (+0x14) and version (+0x18) and D itself are
+  written with no lock by 0x63-0x65 and `0x2d7a8`: not owned cells (FINDINGS D21). Census:
+  `tests/census.py 0x16300 0x16360`, and every `addi` forming S0 or S1 (`0x2dc18`, `0x2dc48`,
+  `0x2dcc0`, `0x2dcd4`, `0x2decc`, `0x2e054`). The HV reads D only to export it (0x65) and
+  through D's base `0x280`/`0x294` at boot (page tables): no HV decision depends on the lists.

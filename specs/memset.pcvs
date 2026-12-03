@@ -13,3 +13,21 @@ loop 0xad70                # not a loop head: splits off the tail (words, then b
   invariant (r5 & 15) <= r5_0 && r6 - r3_0 == r5_0 - (r5 & 15)
 loop 0xad9c                # not a loop head: splits the bytes off the words
   invariant (r5 & 3) <= r5_0 && r6 - r3_0 == r5_0 - (r5 & 3)
+
+# The same memset for a word-aligned d and any r5: the head loop (0xad3c) does not run, the blocks
+# and the tail count the low word of n only (rlwinm at 0xad48, 0xad70, andi. at 0xad9c), so it
+# stores exactly n & 0xffff_ffff bytes (the revocation handlers pass the kernel's 64-bit r4).
+routine MemsetA @ 0xad20
+  range 0xad20 0xadbc
+  modifies r0 r4 r5 r6 CTR cr0
+  writes   r3, r5 & 0xffff_ffff
+  requires r3 & 3 == 0
+loop 0xad3c
+  invariant r6 == r3_0 && r5 == r5_0 && CTR == r5 + 1
+loop 0xad58
+  invariant r5 == r5_0 && 1 <= CTR && CTR <= 0x0fff_ffff && 16 * CTR + (r5 & 15) <= r5_0 & 0xffff_ffff
+  invariant r6 - r3_0 == (r5_0 & 0xffff_ffff) - (16 * CTR + (r5 & 15))
+loop 0xad70
+  invariant r5 == r5_0 && (r5 & 15) <= r5_0 & 0xffff_ffff && r6 - r3_0 == (r5_0 & 0xffff_ffff) - (r5 & 15)
+loop 0xad9c
+  invariant (r5 & 3) <= r5_0 & 0xffff_ffff && r6 - r3_0 == (r5_0 & 0xffff_ffff) - (r5 & 3)

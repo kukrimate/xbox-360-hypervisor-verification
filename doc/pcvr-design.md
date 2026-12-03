@@ -905,8 +905,26 @@ A load of the cell after AT then sees `Load(mem, A, SZ) == Load(kp, A, SZ)` and,
 AT, the register it read there. Nothing is assumed: every fact is a lemma call with its
 preconditions checked. A memory φ at a join takes the fact from each incoming edge (as hints, §12).
 Implemented 2026-12-03 (`keep K SZ AT`; lemmas `KeepEnv`, `KeepCall`, `KeepCall2`, `KeepStore`,
-`KeepZero` in `lib/Lift.dfy`; loop headers dominated by AT get the fact as an invariant); not yet
-used by a corpus routine (for 0x36).
+`KeepZero` in `lib/Lift.dfy`; loop headers dominated by AT get the fact as an invariant). `keep K
+SZ AT TO` stops carrying the fact at the instruction TO and in every block reachable from TO's
+block (0x48: the header's total, checked at `0x2d164` and read again at `0x2d1c4`, before SHA-1).
+
+### 16. Small additions (2026-12-03)
+- `callas PC NAME`: the contract of the call at PC, where several share the callee's entry (memcpy
+  into the frame, `MemcpyF`, or elsewhere, `Memcpy`; memset of a 64-bit count, `MemsetA`).
+- Contract entries are mapped like routine entries (`ea_of`), so far code may call a contract
+  directly (`ShaD` at `0x22db8`).
+- The live slots' `Clear` facts after a call are one `assert` each, not one conjunction: on
+  `0x2d7a8` (ten facts, each proved at once alone) the conjunction timed out (probes 2026-12-03).
+- A store's guarantee goal (StoreOK, StoreV, FrameStore, RangeStore) ends its assertion batch
+  (`SPLIT_GUAR`). Conjoined with the store's frame and Kept goals, `0x31c70`'s store at `0x31e58`
+  cost 35-40M under three random seeds and 692M (a time-out) under the fourth; split, 13-24M and
+  2M under all four. Corpus runs 3 and 4 had each hit a time-out of this kind in that routine.
+- At a call whose contract hole is `RealAddr(r1 ...)` and whose routine hole is `RealAddr(Y)`,
+  pcvr emits `HoleInStack(h1, X, c_len, Y, hn)` (platform/Hv.dfy): KeptCall's quantified
+  containment over RealAddr, proved once from EA arithmetic. Left to Z3 at each call it was
+  heavy-tailed (`0x2d520` at `0x2d570`: 1.6-2.4M under four seeds, 164M and 360M under two; with
+  the lemma, 2.5M). The lemma itself costs 6-12M under six seeds.
 
 ## What `pcv.py` features carry over
 

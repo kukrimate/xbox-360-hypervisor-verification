@@ -2,7 +2,9 @@
 """Translate the spec corpus and verify every routine; compare the failures with tests/expected.txt.
 
 The translation runs the differential test of SSA construction and the optimizer (pcvr --difftest,
-1000 random inputs per routine; doc/pcvr-design.md) and the unit tests (cargo test) first.
+1000 random inputs per routine; doc/pcvr-design.md) and the unit tests (cargo test) first, then
+verifies the P-code examples (tests/PcodeTest.dfy) and the lemmas of lib/ and platform/
+(tests/Platform.dfy), which the generated routines include without verifying.
 
     tests/corpus.py [OUT_DIR]      (default: out/)
 
@@ -18,7 +20,7 @@ import os, re, subprocess, sys
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(H, "out")
 # in dependency order: a routine may call those before it
-SPECS = ["handler", "lock", "release", "getversion", "memset", "far", "h5d", "refill", "syscall", "helpers", "assumed", "handlers", "farstubs", "farlocks", "kbuf", "settings", "exvault", "keys", "rsa"]
+SPECS = ["handler", "lock", "release", "getversion", "memset", "far", "h5d", "refill", "syscall", "helpers", "assumed", "handlers", "farstubs", "farlocks", "kbuf", "settings", "exvault", "keys", "rsa", "revoke", "revlist"]
 
 def expected():
     exp = set()
@@ -55,6 +57,12 @@ def main():
     pt = subprocess.run([os.path.join(H, "run.sh"), os.path.join(H, "tests/PcodeTest.dfy")], capture_output=True, text=True, cwd=os.path.join(H, "tests"))
     if "0 errors" not in pt.stdout:
         print("tests/PcodeTest.dfy: " + pt.stdout.strip()); return 1
+    # the lemmas the routines use: generated files include lib/ and platform/ without verifying them
+    pf = subprocess.run([os.path.join(H, "run.sh"), os.path.join(H, "tests/Platform.dfy"), "--verify-included-files"],
+                        capture_output=True, text=True, cwd=os.path.join(H, "tests"))
+    if not re.search(r"\d+ verified, 0 errors\s*$", pf.stdout.strip()):
+        print("tests/Platform.dfy: " + pf.stdout.strip()); return 1
+    print("tests/Platform.dfy: " + pf.stdout.strip().splitlines()[-1])
     names = re.findall(r"^(\w+): (?:\d+ instructions|contract|data tables)", tr.stdout, re.M)
     env = dict(os.environ, CORES=os.environ.get("CORES", "8"), VTL=os.environ.get("VTL", "120"))
     rlimit = os.environ.get("RLIMIT", "400000000")
