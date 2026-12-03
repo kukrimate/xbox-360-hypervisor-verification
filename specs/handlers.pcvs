@@ -142,3 +142,16 @@ routine H0c @ 0x2a80
   calls Flush
   frame 0x60
   reveal ExitOK, RealAddr, ValidH1
+
+# 0x52 (HvxKeysExGetKey): r3 the key id (0x100-0x10d); copies the key (memcpy, by contract, A11)
+# into the kernel's buffer r5, its length checked against the kernel's word at r4 (both by KBuf)
+routine H52 @ 0x65e8
+  range 0x65e8 0x6734
+  range 0xa854 0xa870
+  inline 0xa804 0xa81c 0x65f0
+  implements Handler
+  calls KBuf Memcpy
+  frame 0x80
+  hint 0x66d8 reveal RangeFree();
+  havoc 0x66e8   # the key's length word, through the key area's pointer (set at run time)
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR

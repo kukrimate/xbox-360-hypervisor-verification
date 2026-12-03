@@ -13,8 +13,8 @@ routine H10 @ 0xb318
   range 0x2bb8 0x2bbc
   implements Handler
   jumps 0x7d4 0x29c60
-  hint 0x77c FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load;
-  hint 0x780 FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load;
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xafb4), 4) == 0x29c60; }
   reveal ExitOK, RealAddr
 
 # 0x23: stub 0xb328 (K = 0x13c) -> far function 0x6_00031c68
@@ -26,8 +26,8 @@ routine H23 @ 0xb328
   implements Handler
   stops 0x218
   jumps 0x7d4 0x31c68
-  hint 0x77c FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load;
-  hint 0x780 FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load;
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xafbc), 4) == 0x31c68; }
   reveal ExitOK, RealAddr, ValidH1
 
 # 0x45: stub 0xb288 (K = 0xec) -> far function 0x4_00029648
@@ -40,8 +40,8 @@ routine H45 @ 0xb288
   implements Handler
   stops 0x218
   jumps 0x7d4 0x29648
-  hint 0x77c FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load;
-  hint 0x780 FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load;
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf6c), 4) == 0x29648; }
   reveal ExitOK, RealAddr, ValidH1
 
 # 0x46: stub 0xb278 (K = 0xe4) -> far function 0x4_00029660
@@ -54,8 +54,8 @@ routine H46 @ 0xb278
   implements Handler
   stops 0x218
   jumps 0x7d4 0x29660
-  hint 0x77c FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load;
-  hint 0x780 FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load;
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf64), 4) == 0x29660; }
   reveal ExitOK, RealAddr, ValidH1
 
 # 0x47: stub 0xb280 (K = 0xe8) -> far function 0x4_00029668
@@ -68,8 +68,8 @@ routine H47 @ 0xb280
   implements Handler
   stops 0x218
   jumps 0x7d4 0x29668
-  hint 0x77c FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load;
-  hint 0x780 FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load;
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf68), 4) == 0x29668; }
   reveal ExitOK, RealAddr, ValidH1
 
 # 0x6f: stub 0xb290 (K = 0xf0) -> far function 0x4_0002bb10
@@ -83,8 +83,8 @@ routine H6f @ 0xb290
   jumps 0x7d4 0x2bb10
   calls Ret0
   frame 0x60
-  hint 0x77c FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load;
-  hint 0x780 FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load;
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf70), 4) == 0x2bb10; }
   reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell
 
 # 0x70: stub 0xb2a8 (K = 0xfc) -> far function 0x4_0002bb38
@@ -96,6 +96,22 @@ routine H70 @ 0xb2a8
   implements Handler
   stops 0x218
   jumps 0x7d4 0x2bb38
-  hint 0x77c FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load;
-  hint 0x780 FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load;
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf7c), 4) == 0x2bb38; }
   reveal ExitOK, RealAddr, ValidH1
+
+# 0x69: stub 0xb368 (K = 0x15c) -> far function 0x6_00030360: puts r4-r7 (the key's ids) in its
+# frame and calls the table lookup 0x6_0003_0050 (Far, by contract) with r4 pointing at them
+routine H69 @ 0xb368
+  range 0xb368 0xb36c
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x30360 0x30394
+  implements Handler
+  calls Far
+  stops 0x218
+  jumps 0x7d4 0x30360
+  frame 0x80
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xafdc), 4) == 0x30360; }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit

@@ -5,12 +5,14 @@
 contract Handler
   reads    r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13 r14 r15 r16 r17 r18 r19 r20 r21 r22 r23
   reads    r24 r25 r26 r27 r28 r29 r30 r31 LR CTR crall xer_so RESERVE r2Save SRR0 SRR1 HSPRG0 HSPRG1
-  reads    PIR
+  reads    PIR xer_ca
   # registers a handler may change: G1 and G3 need none of them back (what the kernel sees is G2)
   modifies r0 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r14 r15 r16 r17 r18 r19 r20 r21 r22 r23
   modifies r24 r25 r26 r27 r28 r29 r30 r31 CTR crall xer_so r2Save SRR0 SRR1
   # the timebase (0x0a) and CTRL (0x01): the HV's own registers
   modifies TBLw TBUw CTRLw
+  # the carry: memcpy (0x52) changes it; G1 and G3 need nothing of it
+  modifies xer_ca
   # the stack pointer, the save-page pointer and the return address come back unchanged
   saves    r1 r13 LR
   requires r1 == h1 + 0x1ef8 && r2 == 0x2_0000_0000 && LR == 0xb5c && own == 0

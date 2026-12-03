@@ -187,3 +187,52 @@ spec: farstubs.pcvs
 old: routine H10 @ 0xb318
 new: routine H10 @ 0xb318\n  check 0x2bbc false
 expect: 0x2bbc~check
+--
+name: far lock: Lock said not to grant the lock; the far handlers' stores to the DVD state fail
+spec: lock.pcvs
+upto: farlocks
+old: ghost    own == own_0 | LockBit(RealAddr(r3_0))
+new: ghost    own == own_0
+expect: 0x400025738~StoreOK, 0x4000258d8~StoreOK, 0x4000258dc~StoreOK, 0x400025930~own_2 == own_0 | LockBit
+--
+name: vacuity: both copy paths of the far handler 0x5e are reachable
+spec: farlocks.pcvs
+old: routine H5e @ 0xb1c8
+new: routine H5e @ 0xb1c8\n  check 0x257d0 false\n  check 0x2587c false
+expect: 0x4000257d0~check, 0x40002587c~check
+--
+name: vacuity: the far handler 0x5f returns through the shared restore 0xa85c
+spec: farlocks.pcvs
+old: routine H5f @ 0xb1f8
+new: routine H5f @ 0xb1f8\n  check 0xa86c false
+expect: 0xa86c~check
+--
+name: vacuity: the far handler 0x66 copies under the lock
+spec: farlocks.pcvs
+old: routine H66 @ 0xb1d0
+new: routine H66 @ 0xb1d0\n  check 0x25b2c false
+expect: 0x400025b2c~check
+--
+name: vacuity: the far handler 0x69 returns from the table lookup Far
+spec: farstubs.pcvs
+old: routine H69 @ 0xb368
+new: routine H69 @ 0xb368\n  check 0x3038c false
+expect: 0x60003038c~check
+--
+name: havoc: without it, 0x52's load through the key area's pointer must miss the lifted frame
+spec: handlers.pcvs
+old: havoc 0x66e8
+new: # havoc 0x66e8
+expect: 0x66e8~H52_Out
+--
+name: vacuity: 0x52 copies the key (returns from memcpy)
+spec: handlers.pcvs
+old: routine H52 @ 0x65e8
+new: routine H52 @ 0x65e8\n  check 0x66dc false
+expect: 0x66dc~check
+--
+name: vacuity: the far handler 0x6e returns from SHA (by contract) under its lock
+spec: farlocks.pcvs
+old: routine H6e @ 0xb2c0
+new: routine H6e @ 0xb2c0\n  check 0x310f0 false
+expect: 0x6000310f0~check

@@ -126,6 +126,8 @@ pub struct Contract {
     pub params: Vec<String>,
     /// registers it writes (then own and mem)
     pub outs: Vec<String>,
+    /// the outputs it restores (`saves`: ensures x == x_0); the stack analysis keeps r1 across
+    pub saves: Vec<String>,
     /// its hole, an expression over the registers at the call
     pub hole: (String, String),
     /// its requires, ensures or ghost mention `mem` (forbidden for callees of lifted routines)

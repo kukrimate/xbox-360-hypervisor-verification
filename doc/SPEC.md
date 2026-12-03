@@ -76,9 +76,15 @@ Goals, for every reachable state and every thread:
   (Power ISA Book II 4.4.2), and Ghidra's operations overwrite it on success.
 - **A11 crypto and copy routines** *(user: verified last; 2026-11-30: assume the crypto contracts,
   e.g. RC4 and AES, until the crypto proofs come in)*: the crypto routines and memcpy satisfy their
-  contracts in §5.3. No routine verified in Dafny so far calls one. When one does, the routine
-  will be a spec whose contract is stated without a body, named here, so that every result says
-  which contracts it assumes.
+  contracts in §5.3. Each assumed routine is a contract without a body (`contract NAME @ ENTRY`,
+  `specs/assumed.pcvs`; its generated file says ASSUMED), named here, so that every result says
+  which contracts it assumes:
+  - memcpy `0xa880` (`Memcpy`): stores only in [d, d + n) and the doubleword at r1 - 8 (its first
+    instruction saves d there), for d of free memory below real address 2^40; changes r0, r4-r12,
+    CTR, CR and CA. Called by 0x52;
+  - SHA-1 `0x4_0002_2db8` through its stub `0xb4d8` (`Sha`): stores only in [out, out + lout)
+    (lout <= 20, out of free memory below real address 2^40) and in the 0x400 bytes of this
+    thread's stack below r1; changes r0, r3-r12, CTR, CR, CA and SO. Called by 0x6e.
 - **A12 proof checking** *(user)*: Dafny 4.11.0, its Boogie, and Z3 4.12.1 as that release bundles
   it (`setup.sh` pins the release by its hash). `run.sh` runs Z3 with `smt.case_split=1` and
   `smt.relevancy=1`. Also trusted:
@@ -303,22 +309,34 @@ thread's rely (`Env`):
 dispatcher's state at the handler (r1, r2 and LR as the dispatcher sets them, r13 = HSPRG0, no lock
 held, the boot facts). It must return to `0xb5c` with r1, r13 and LR unchanged, no lock held,
 memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
-- VERIFIED (29 syscalls, 27 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
-  `farstubs.pcvs`, with the shared routines of `helpers.pcvs`):
+- VERIFIED (38 syscalls, 36 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
+  `farstubs.pcvs`, `farlocks.pcvs`, with the shared routines of `helpers.pcvs`):
   - 0x00 (HvxGetVersion), 0x03, 0x06, 0x07, 0x0a, 0x0e, 0x31, 0x32, 0x53, 0x58, 0x5a, 0x5c, 0x77:
     no calls;
   - 0x01, 0x09, 0x0d, 0x44: stores to SoC registers, all on the allow-list (§3.4); 0x08 reads one;
   - 0x04, 0x0c (TLB and cache maintenance), 0x0b (zeroes the kernel's page, checked to lie in
     [0x4_0000, 0x2000_0000)), 0x34 (copies 20 bytes into the kernel's buffer, checked likewise);
+  - 0x52 (HvxKeysExGetKey): copies a key into the kernel's buffer by memcpy (A11), its length
+    bounded by the kernel's length word; the key's length word, read through the key area's
+    pointer (set at run time), is left arbitrary (`havoc`);
   - through the far-call stubs: 0x10, 0x23 (always the panic), 0x45, 0x46, 0x47, 0x6f, 0x70, each
-    with its far function.
+    with its far function; 0x69, which calls the table lookup `Far` with a pointer into its frame;
+  - far functions that take the lock `0x6e50` or `0x6e54` (Lock and Release by contract) and store
+    to the cells it owns (`OwnedCell`) or copy into the kernel's buffer (checked by `0x29d8`):
+    0x43, 0x5e, 0x5f, 0x60, 0x66, 0x67, and 0x6e (hashes an entry of a table into the kernel's
+    buffer by SHA, A11, under the lock `0x6668`). 0x5f, 0x66 and 0x6e save and restore through the
+    helpers `0xa80c`/`0xa85c` (inlined).
 - FAILS: 0x5d (HvxSetProtectedFlag, `0x6dd8`), at the store `0x6e1c` only (FINDINGS.md D5, the
   protected word written before the lock is taken). The rest of the handler verifies, including the
   stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
-- ASSUMED (the dispatcher's result depends on them): the other 90 distinct targets of the table.
-  `tests/corpus.py` prints the list. The Lean results below are the work to redo. Next: the far
-  functions that take locks (0x43, 0x5e, 0x5f, 0x60, 0x67, 0x6e), then those with memcpy and SHA
-  (0x05, 0x3a, 0x52; A11).
+- ASSUMED (the dispatcher's result depends on them): the other 81 distinct targets of the table.
+  `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
+  0x3a (SHA writes its digest into the handler's own frame, which a lifted frame does not allow
+  yet: the escape case of doc/pcvr-design.md, Stack slots); 0x57, 0x59, 0x5b and others (stores
+  through pointers the HV sets at run time, e.g. at r2 + 0x1_6628, of which nothing is known
+  yet); 0x2f and the DVD family 0x2a-0x2e (the cells their lock `0x6e50` protects). 0x73
+  jumps (`bctr`) to an address it loads from a table whose pointer is at r2 + 0x1_6ad8, set at run
+  time: it needs a fact about that table first.
 
 #### Results of the Lean development (branch `lean`, to redo in Dafny)
 The text below is that branch's §5.4, unchanged. Its names (`hv.rely`, `Refill.refill`, `Hv/*.lean`)

@@ -59,7 +59,7 @@ cargo build --release --manifest-path pcvr/Cargo.toml   # the translator
 pcvr/target/release/pcvr -o out specs/lock.pcvs specs/release.pcvs specs/far.pcvs   # writes out/*.dfy
 ./run.sh out/Far.dfy                                     # verify one routine
 tests/corpus.py                                          # everything, with the translator's tests
-tests/mutants.py                                         # the mutation tests (about 15 minutes)
+tests/mutants.py                                         # the mutation tests (about 25 minutes)
 ```
 
 `tests/corpus.py` runs the translator's unit tests and its differential test, translates every spec

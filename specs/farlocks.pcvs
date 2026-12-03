@@ -1,0 +1,142 @@
+# Far functions that take a lock (Lock, Release by contract), reached through the far-call stubs as
+# in specs/farstubs.pcvs, each verified against Handler. Their stores to HV data are to cells owned
+# under the lock they hold (OwnedCell).
+
+# 0x43: stub 0xb200 (K = 0xa8) -> far function 0x4_00025708
+routine H43 @ 0xb200
+  range 0xb200 0xb204
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x25708 0x25758
+  implements Handler
+  calls Lock Release
+  stops 0x218
+  jumps 0x7d4 0x25708
+  frame 0x70
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf28), 4) == 0x25708; }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+
+# 0x67: stub 0xb358 (K = 0x154) -> far function 0x6_00030170
+routine H67 @ 0xb358
+  range 0xb358 0xb35c
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x30170 0x301bc
+  implements Handler
+  calls Lock Release
+  stops 0x218
+  jumps 0x7d4 0x30170
+  frame 0x70
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xafd4), 4) == 0x30170; }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+
+# 0x60: stub 0xb1f0 (K = 0xa0) -> far function 0x4_000258f0
+routine H60 @ 0xb1f0
+  range 0xb1f0 0xb1f4
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x258f0 0x25968
+  implements Handler
+  calls Lock Release KBuf
+  stops 0x218
+  jumps 0x7d4 0x258f0
+  frame 0x70
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf20), 4) == 0x258f0; }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+loop 0x25934   # the copy of 10 words from the kernel's buffer (KBuf) to the DVD state, under the lock
+  invariant 1 <= CTR && CTR <= 10 && r11 == r2_0 + 0x1_6e50 - 4 * CTR && r30 == r2_0 + 0x1_6e50
+  invariant r31 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r31 & 0x3fff_ffff) + 4 * CTR <= 0x2000_0000
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50))
+
+# 0x5f: stub 0xb1f8 (K = 0xa4) -> far function 0x4_000258a8; saves r29-r31 and LR through the
+# shared helper 0xa80c (inlined), restores them through 0xa85c (reached by `ba`, returns)
+routine H5f @ 0xb1f8
+  range 0xb1f8 0xb1fc
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0xa85c 0xa870
+  range 0x258a8 0x258ec
+  inline 0xa80c 0xa81c 0x258b0
+  implements Handler
+  calls Lock Release
+  stops 0x218
+  jumps 0x7d4 0x258a8
+  frame 0x70
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf24), 4) == 0x258a8; }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+
+# 0x5e: stub 0xb1c8 (K = 0x8c) -> far function 0x4_00025760. r4 == 1: if the byte at r2 + 0x1_6e10 is
+# 1, copies 4 + 1 + 0x14 + 0xc bytes of the state at r2 + 0x1_6ba0 into the kernel's buffer r3
+# (0x804 bytes, checked by KBuf); r4 == 0: copies the 12 words at r2 + 0x1_6e20 to the kernel's
+# buffer under the lock 0x6e50; otherwise an error code.
+routine H5e @ 0xb1c8
+  range 0xb1c8 0xb1cc
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x25760 0x258a4
+  implements Handler
+  calls Lock Release KBuf
+  stops 0x218
+  jumps 0x7d4 0x25760
+  frame 0x70
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf0c), 4) == 0x25760; }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+loop 0x257bc   # 0x14 bytes from r2 + 0x1_6cc2 to r3 + 0x10c: CTR bytes left
+  invariant 1 <= CTR && CTR <= 0x14 && r11 == r2_0 + 0x1_6ba0 && r7 == r2_0 + 0x1_6cc2 + 0x14 - CTR && r8 == r3 + 0x10c + 0x14 - CTR
+  invariant r3 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r3 & 0x3fff_ffff) + 0x804 <= 0x2000_0000
+loop 0x257e0   # 0xc bytes from r2 + 0x1_6cdc to r3 + 8
+  invariant 1 <= CTR && CTR <= 0xc && r11 == r2_0 + 0x1_6cdc + 0xc - CTR && r10 == r3 + 8 + 0xc - CTR
+  invariant r3 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r3 & 0x3fff_ffff) + 0x804 <= 0x2000_0000
+loop 0x25868   # under the lock: 12 words from r2 + 0x1_6e20 to the kernel's buffer r31
+  invariant 1 <= CTR && CTR <= 0xc && r10 == r2_0 + 0x1_6e50 - 4 * CTR && r30 == r2_0 + 0x1_6e50
+  invariant r31 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r31 & 0x3fff_ffff) + 4 * CTR <= 0x2000_0000
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50))
+
+# 0x66: stub 0xb1d0 (K = 0x90) -> far function 0x4_00025a90. If r3 is page aligned and r4 == 0x10,
+# under the lock 0x6e50 copies 16 bytes from r2 + 0x1_0010 into the kernel's buffer r3 (checked by
+# KBuf), unless r5 != 0 and the bytes at r2 + 0x1_000c and r2 + 0x1_6e10 say not to.
+routine H66 @ 0xb1d0
+  range 0xb1d0 0xb1d4
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0xa85c 0xa870
+  range 0x25a90 0x25b4c
+  inline 0xa80c 0xa81c 0x25a98
+  implements Handler
+  calls Lock Release KBuf
+  stops 0x218
+  jumps 0x7d4 0x25a90
+  frame 0x70
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf10), 4) == 0x25a90; }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+loop 0x25b18   # under the lock: 16 bytes from r2 + 0x1_0010 to the kernel's buffer r3, CTR left
+  invariant 1 <= CTR && CTR <= 0x10 && r11 == r2_0 + 0x1_0020 - CTR && r29 == r2_0 + 0x1_6e50
+  invariant r3 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r3 & 0x3fff_ffff) + CTR <= 0x2000_0000
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50))
+
+# 0x6e: stub 0xb2c0 (K = 0x108) -> far function 0x6_00031048. For r3 < 4, r4 page aligned and
+# r5 == 20: under the lock 0x6668, hashes the 16 bytes at entry r3 of the table whose pointer is at
+# r2 + 0x1_6660 (SHA by contract, A11) into the kernel's buffer r4 (20 bytes, checked by KBuf).
+# Saves r29-r31 and LR through 0xa80c (inlined), restores them through 0xa85c.
+routine H6e @ 0xb2c0
+  range 0xb2c0 0xb2c4
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0xa85c 0xa870
+  range 0x31048 0x31100
+  inline 0xa80c 0xa81c 0x31050
+  implements Handler
+  calls Lock Release KBuf Sha
+  stops 0x218
+  jumps 0x7d4 0x31048
+  frame 0x70
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf88), 4) == 0x31048; }
+  hint 0x310ec reveal RangeFree();
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext

@@ -16,7 +16,7 @@ routine Syscall @ 0xc00
   # G2 is open (SPEC §5.4): no claim about the registers at exit
   modifies CTR LR SPRG0 SRR0 SRR1 crall xer_so r2Save r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13
   modifies r14 r15 r16 r17 r18 r19 r20 r21 r22 r23 r24 r25 r26 r27 r28 r29 r30 r31
-  modifies TBLw TBUw CTRLw
+  modifies TBLw TBUw CTRLw xer_ca
   requires HSPRG1 == h1 && HSPRG0 & 0xffff_ffff_ffff_8fff == 0x62_001b_0000
   requires BootFacts(mem) && FarPtr(mem) && FarTab(mem)
   hint 0xb30 Syscall_Tb58At(h1, RealAddr(h1 + 0x200), 0x1d00, mem_0, mem, r1 + r4);

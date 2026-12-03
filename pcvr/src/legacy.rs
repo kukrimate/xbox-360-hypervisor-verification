@@ -575,6 +575,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &Cfg, slots: &[Slot], contracts: &BTre
         entry: cfg.entry,
         params: f.clone(),
         outs: written.clone(),
+        saves: r.saves.clone(),
         hole: r.hole.clone().unwrap_or(("0".into(), "0".into())),
         mentions_mem,
     };

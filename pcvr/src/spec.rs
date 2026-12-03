@@ -1,9 +1,10 @@
 //! .pcvs spec files: `routine NAME @ ENTRY` blocks with `range LO HI`, `modifies`, `requires`,
 //! `hole LO, LEN`, `frame F`, `writes D, N`, `ensures`, `calls`, `saves`, `reveal`, `hint`,
 //! `carry`, `inline`, `ghost`, `vector`, `rely thread`, `jumps PC T1 T2 ...`, `check PC EXPR`,
-//! `stops PC ...`, `calls table PC CONTRACT BASE COUNT`, `implements CONTRACT`; `loop ADDR` blocks
+//! `stops PC ...`, `havoc PC ...`, `calls table PC CONTRACT BASE COUNT`, `implements CONTRACT`; `loop ADDR` blocks
 //! with `invariant` and `ghost`. `contract NAME` blocks declare a call contract without code
-//! (`reads`, `modifies`, `saves`, `requires`, `hole`, `ensures`, `ghost`). Expressions are
+//! (`reads`, `modifies`, `saves`, `requires`, `hole`, `ensures`, `ghost`); `contract NAME @ ENTRY`
+//! also makes it the assumed routine at ENTRY (A11), called by contract there. Expressions are
 //! Dafny; in requires/hole a register name means its entry value; `X_0` is X at the entry.
 //! Lifted stack slots are named `sl_mK` (offset -K from the entry r1) or `sl_pK`.
 use std::collections::BTreeMap;
@@ -50,6 +51,8 @@ pub struct Routine {
     pub rely_thread: bool,
     /// the panic and other stops: a jump there ends the path, with no obligation (SPEC §1)
     pub stops: Vec<u64>,
+    /// loads whose value is left arbitrary (no frame check): `havoc PC ...`
+    pub havoc: Vec<u64>,
     /// table calls: at PC, a call by CONTRACT to a word of the table at BASE (COUNT words); the
     /// words are read from hv.bin by main.rs
     pub table_calls: BTreeMap<u64, TableCall>,
@@ -141,7 +144,12 @@ pub fn parse(path: &str) -> Res<Vec<Routine>> {
             continue;
         }
         if kw == "contract" {
-            rs.push(Routine { name: rest.to_string(), file: path.to_string(), contract: true, ..Default::default() });
+            // `contract NAME`, or `contract NAME @ ENTRY`: an assumed routine, called by contract at ENTRY
+            let (n, e) = match rest.split_once('@') {
+                Some((n, e)) => (n.trim(), hex(e)?),
+                None => (rest, 0),
+            };
+            rs.push(Routine { name: n.to_string(), file: path.to_string(), entry: e, contract: true, ..Default::default() });
             cur_loop = None;
             continue;
         }
@@ -191,6 +199,11 @@ pub fn parse(path: &str) -> Res<Vec<Routine>> {
             "stops" => {
                 for w in words(rest) {
                     r.stops.push(hex(&w)?);
+                }
+            }
+            "havoc" => {
+                for w in words(rest) {
+                    r.havoc.push(hex(&w)?);
                 }
             }
             "jumps" => {

@@ -134,6 +134,22 @@ structure that the goal does not need:
   without. Data-table predicates are now `opaque`, revealed only in their own lemmas and in the
   hints that read a word.
 
+A third culprit came with the far function of syscall 0x60 (H60, 2026-12-03). Its epilogue VC ran
+over the cap while each of its goals cost under 10M when the others were assumed, and one more
+`Env` step after the call to `Release` flipped it from 5.5M to over 400M. Z3's statistics showed
+113 boolean variables and 4 propagations at 30M: no search, only rewriting, and only with value
+propagation on (`smt.propagate_values=false`: 0.7M). Delta-debugging the SMT query (the hypotheses
+replaced by `true`, kept while the resource limit is still exhausted) left mostly copies of one
+fact:
+- **A disjunction per instruction:** `ret` is not one of the routine's instructions, as the
+  header's `requires` and an implementer's entry `assert`, one `ret == pc` per instruction (41
+  for H60). Dafny's encoding of the `||` chain adds a copy per prefix to each later VC. It is now
+  one interval per run of consecutive instructions, `ret - lo < len` (4 for H60), which callers
+  prove as before, since their `ret` is a constant outside the callee. H60's largest VC: 1.4M.
+
+The same hunt moved the far stubs' hints into blocks (`{ ... reveal Load; assert Load(mem, A, 4)
+== W; }`), so that the two reveals no longer reach every later VC; it was not the cause.
+
 The dispatcher's largest VC went from 286M (and time-outs) to 64M. The same probes showed two
 smaller rules for generated text:
 - emit constants as plain literals, not `(c as bv64)`: each cast has a range check, and 560 of
@@ -293,7 +309,8 @@ CFG, loops included, with a flat lattice per variable.
 - At the entry, `r1 = Entry+0`.
 - `INT_ADD` and `INT_SUB` with a constant shift `k`; `COPY` copies the value; every other
   operation gives ⊤.
-- A call keeps `r1` (its contract says so: `r1` is not in the callee's outputs).
+- A call keeps `r1` if its contract says so: `r1` is not among the callee's outputs, or is among
+  those it `saves` (`ensures r1 == r1_0`; Far, called by 0x69).
 
 The `slots` pass groups the accesses with known `k`. A slot is an `(k, size)` pair such that:
 - `[k, k + size)` lies in the frame `[−F, 0)`;
@@ -352,6 +369,14 @@ analysis is needed.
 So no escape analysis is needed for soundness. A pointer to a slot that escapes and is later
 dereferenced shows up as a failing `N_Out` assertion: a verification failure, not an unsound
 proof. An escape analysis can come later to give better error messages.
+
+**Loads through unknown pointers (`havoc PC`, 2026-12-03).** A load whose address comes from
+memory the spec says nothing about (0x52 reads a length word through a pointer set at run time)
+cannot be shown to miss the frame, so its `N_Out` fails. For such a load the spec may say `havoc
+PC`: the loaded value is rendered as an arbitrary value (`x := *;`), with no `N_Out`. This is the
+usual over-approximation: whatever the real load reads, also from the frame's slots, is one of
+the abstract values, and a load changes nothing else, so the relation is kept. The cost is that
+nothing is known of the value. A mutation test checks that 0x52 fails `N_Out` without it.
 
 **Escaping frame addresses (deferred, 2026-11-30).** Promotion looks only at the routine's own
 known-address accesses, so a slot whose address is passed to a callee (`addi r3, r1, -k; bl`) can
@@ -635,10 +660,19 @@ function returns to the dispatcher.
 - **A stub's spec** (`specs/farstubs.pcvs`, written by a script from the stub and the far
   function's reachable code) is one routine: the stub, `0x77c`–`0x784`, `0x7c8`–`0x7d4`, and the
   far function's ranges. `jumps 0x7d4 FAR` names the `bctr`'s one target, so pcvr checks the
-  computed EA. Two hints, one at each load, keep a table from entry and reveal it and `Load`.
+  computed EA. Two hints, one at each load, keep a table from entry and, in a block, reveal it and
+  `Load` to state the one word loaded (from hv.bin; the table predicate checks it). Far functions
+  that take a lock are in `specs/farlocks.pcvs`.
 - **Calls to the panic** (`bl 0x218`) end the path, as branches to it do (`stops`).
 - A routine may now call a contract whose entry is shared with another routine's (H06 and `Ret0`
   at `0x2bb8`): the lifter picks the one the routine `calls`.
+- **Assumed routines** (SPEC A11): `contract NAME @ ENTRY` is a contract without a body that a
+  routine calls at ENTRY (`specs/assumed.pcvs`, Memcpy at `0xa880`). Its statement is the
+  assumption; the generated file says ASSUMED. `Kept` constrains only this thread's stack, so the
+  hole must cover the stack bytes the code writes (memcpy's save of d at r1 - 8), and the stores
+  elsewhere must be on free memory (`RangeFree` of the destination, below real address 2^40).
+- **Registers a callee restores** (`saves`, `ensures x == x_0`) keep their value in the stack
+  analysis across the call, so a caller of `Far` (0x69) still knows r1 after it.
 
 ## What `pcv.py` features carry over
 

@@ -90,7 +90,8 @@ fn run() -> pcode::Res<()> {
                 Some(f) => Some(legacy::parse_num(f).ok_or(format!("{}: frame {f} is not a number", r.name))?),
                 None => None,
             };
-            let outs = |c: &str| contracts.get(c).map(|k| k.outs.clone()).unwrap_or_default();
+            // what a call changes, for the stack analysis: the callee's outputs but those it restores
+            let outs = |c: &str| contracts.get(c).map(|k| k.outs.iter().filter(|x| !k.saves.contains(x)).cloned().collect()).unwrap_or_default();
             let (cfg, slots) = slots::promote(&cfg, frame, lift_slots, &outs);
             let (text, contract) = if segments {
                 legacy::gen(&prog, &r, &cfg, &slots, &contracts, &opts)?
