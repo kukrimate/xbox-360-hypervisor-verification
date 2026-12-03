@@ -48,6 +48,7 @@ pub fn expr(e: &Expr) -> String {
                 Opk::Bin(o, s) => ops::bin(o, s, &a[0], &a[1]),
                 Opk::Div(s) => ops::div(s, &a[0], &a[1]),
                 Opk::Negate(s) => ops::negate(s, &a[0]),
+                Opk::LzCount(s) => format!("LzCount({s}, {})", a[0]),
                 Opk::TwoComp(s) => ops::twocomp(s, &a[0]),
                 Opk::Cmp(o, s) => ops::cmp(o, s, &a[0], &a[1]),
                 Opk::SLess(s) => ops::sless(s, &a[0], &a[1]),
@@ -113,6 +114,7 @@ impl G<'_> {
             let mut b = |l: String| out.push(format!("{ind}{l}"));
             match s {
                 Stmt::Set(v, e) => b(format!("{} := {};", var(v), expr(e))),
+                Stmt::Member(..) => b("assert false;  // table calls: structured output only".into()),
                 Stmt::Load { dst, n, ea, acc } => match acc {
                     Access::Slot(k) => {
                         b(format!("assert {} == {};  // the lifted slot", expr(ea), off_expr("s0.r1", *k)));
@@ -191,7 +193,7 @@ impl G<'_> {
                 }
                 Stmt::Jump(t) => match t {
                     Target::Ea(a) => b(format!("cur := 0x{a:x};")),
-                    Target::Exit | Target::Table(..) => b("assert false;  // vectors: structured output only".into()),
+                    Target::Exit | Target::Stop | Target::Table(..) => b("assert false;  // vectors: structured output only".into()),
                     Target::Dyn(e) => {
                         b(format!("cur := {};", expr(e)));
                         b(format!("assert !({});  // a computed jump reaches a cut point or leaves", isin("cur", &self.noncut)));

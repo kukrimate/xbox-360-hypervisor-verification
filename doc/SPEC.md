@@ -257,7 +257,7 @@ the others assume of it (`Rely`, §5.2).
 The routines verified in Dafny are in `specs/`. `tests/corpus.py` translates and verifies them all,
 and checks that the only failure is the expected one (`tests/expected.txt`). Each routine is verified
 for every run from a state satisfying its `requires`, with other threads and devices acting as the
-rely allows after each step (`Env`, or `EnvV` in a vector, §5.2).
+rely allows after each step (`Env`, or `EnvV` in a vector without `rely thread`, §5.2).
 
 **Data storage interrupt `0x300`** (`specs/refill.pcvs`). From a state at the vector in which
 HSPRG0 and HSPRG1 hold the values set by boot and memory holds the image's dispatch table:
@@ -285,13 +285,40 @@ that use them:
   r2 + 0x1_6e54, and its save and restore helpers `0xa804`/`0xa854` are inlined. Its stack slots
   are lifted (A16).
 
-**Syscall handlers**, from the dispatcher's state at the handler (r1, r2 and LR as the dispatcher
-sets them, no lock held):
-- VERIFIED: 0x00 (HvxGetVersion, `0x1cc8`).
+**System call interrupt `0xc00`, the dispatcher** (`specs/syscall.pcvs`; doc/pcvr-design.md,
+Syscalls). From a state at the vector in which HSPRG0 and HSPRG1 hold the values set by boot,
+memory holds the syscall table of the image and the boot facts, and no lock is held, under this
+thread's rely (`Env`):
+- VERIFIED, assuming every target of the table meets the contract `Handler` (`specs/handler.pcvs`):
+  - every jump goes to an instruction of hv.bin. The table call `0xb58` goes to one of the table's
+    118 distinct words (read from hv.bin), and it is a call by `Handler`;
+  - every store satisfies `StoreOK` with no locks held: the save page S (`FreeStore`) and this
+    thread's stack (the push of r2 at h1 + 0x1ef8);
+  - at every exit (`rfid` at `0xa0c`, `0xa58`, `0xb00`, `0xb98`, `0xbf4`), `ExitOK` holds (G1);
+  - the five exits are reachable (mutation tests).
+- OUT OF SCOPE: the panic `0x218` (§1).
+- OPEN: the precondition (obligations 1 and 7, as for `0x300`), and G2.
+
+**Syscall handlers**, each verified against `Handler`, the contract the dispatcher assumes: the
+dispatcher's state at the handler (r1, r2 and LR as the dispatcher sets them, r13 = HSPRG0, no lock
+held, the boot facts). It must return to `0xb5c` with r1, r13 and LR unchanged, no lock held,
+memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
+- VERIFIED (29 syscalls, 27 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
+  `farstubs.pcvs`, with the shared routines of `helpers.pcvs`):
+  - 0x00 (HvxGetVersion), 0x03, 0x06, 0x07, 0x0a, 0x0e, 0x31, 0x32, 0x53, 0x58, 0x5a, 0x5c, 0x77:
+    no calls;
+  - 0x01, 0x09, 0x0d, 0x44: stores to SoC registers, all on the allow-list (§3.4); 0x08 reads one;
+  - 0x04, 0x0c (TLB and cache maintenance), 0x0b (zeroes the kernel's page, checked to lie in
+    [0x4_0000, 0x2000_0000)), 0x34 (copies 20 bytes into the kernel's buffer, checked likewise);
+  - through the far-call stubs: 0x10, 0x23 (always the panic), 0x45, 0x46, 0x47, 0x6f, 0x70, each
+    with its far function.
 - FAILS: 0x5d (HvxSetProtectedFlag, `0x6dd8`), at the store `0x6e1c` only (FINDINGS.md D5, the
   protected word written before the lock is taken). The rest of the handler verifies, including the
   stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
-- OPEN: the dispatcher and every other handler. The Lean results below are the work to redo.
+- ASSUMED (the dispatcher's result depends on them): the other 90 distinct targets of the table.
+  `tests/corpus.py` prints the list. The Lean results below are the work to redo. Next: the far
+  functions that take locks (0x43, 0x5e, 0x5f, 0x60, 0x67, 0x6e), then those with memcpy and SHA
+  (0x05, 0x3a, 0x52; A11).
 
 #### Results of the Lean development (branch `lean`, to redo in Dafny)
 The text below is that branch's §5.4, unchanged. Its names (`hv.rely`, `Refill.refill`, `Hv/*.lean`)

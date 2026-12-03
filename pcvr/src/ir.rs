@@ -19,6 +19,8 @@ pub enum Opk {
     Bin(&'static str, u64),
     Div(u64),
     Negate(u64),
+    /// LZCOUNT: leading zero bits of an input of this size
+    LzCount(u64),
     TwoComp(u64),
     /// == != < at a size
     Cmp(&'static str, u64),
@@ -58,6 +60,8 @@ pub enum Target {
     AfterCall(u64),
     /// a vector's rfid: the exit
     Exit,
+    /// the panic (`stops`): the path ends with no obligation (SPEC §1)
+    Stop,
     /// a computed jump to one of the spec's `jumps` targets
     Table(Expr, Vec<u64>),
 }
@@ -82,6 +86,8 @@ pub enum Stmt {
     /// the step is defined only for a nonzero divisor (at a size)
     NonZero(Expr, u64),
     Call(String),
+    /// the value is one of the words (the target of a table call); the predicate that says so
+    Member(Expr, String, Vec<u64>),
     /// a userop without effect (A1)
     Noop(u64),
     /// a userop that is not modelled
@@ -157,7 +163,7 @@ pub fn vars(stmts: &[Stmt], rd: &mut BTreeSet<Var>, wr: &mut BTreeSet<Var>) {
                     wr.insert(Var::Slot(*k));
                 }
             }
-            Stmt::Zero(e) | Stmt::NonZero(e, _) => ex(e, rd),
+            Stmt::Zero(e) | Stmt::NonZero(e, _) | Stmt::Member(e, ..) => ex(e, rd),
             Stmt::If(c, a, b) => {
                 ex(c, rd);
                 vars(a, rd, wr);

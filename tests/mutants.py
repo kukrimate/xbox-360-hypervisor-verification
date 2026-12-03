@@ -6,6 +6,9 @@ same VC verifies without the mutation. Such kills are marked. This shows that th
 missing, and each routine's returns are reachable (the `vacuity` mutants).
 
     tests/mutants.py [NAME-SUBSTRING]     (caps as tests/corpus.py)
+
+A mutant names the spec it edits (`spec:`) and, if the routine to verify is a later one (a contract's
+implementer or caller), that routine's spec (`upto:`).
 """
 import os, re, shutil, subprocess, sys
 
@@ -18,7 +21,7 @@ def mutants():
     for blk in re.split(r"^--$", open(os.path.join(H, "tests/mutants.txt")).read(), flags=re.M):
         m = {"edits": []}
         for l in blk.splitlines():
-            k = re.match(r"(name|spec|old\*?|new|expect): ?(.*)$", l)
+            k = re.match(r"(name|spec|upto|old\*?|new|expect): ?(.*)$", l)
             if not k:
                 continue
             v = k.group(2).replace("\\n", "\n")
@@ -42,35 +45,40 @@ def run(m):
         src = src.replace(old, new)
     mp = os.path.join(OUT, m["spec"])
     open(mp, "w").write(src)
-    order = SPECS[: SPECS.index(m["spec"][:-5]) + 1]
-    specs = [os.path.join(H, "specs", s + ".pcvs") for s in order[:-1]] + [mp]
+    # translate up to the mutated spec, or to `upto` (a routine that uses the mutated contract), and
+    # verify the last routine
+    order = SPECS[: SPECS.index(m.get("upto", m["spec"][:-5])) + 1]
+    specs = [mp if s + ".pcvs" == m["spec"] else os.path.join(H, "specs", s + ".pcvs") for s in order]
     tr = subprocess.run([os.path.join(H, "pcvr/target/release/pcvr"), "-o", OUT] + specs, capture_output=True, text=True)
     exp = [e.strip().split("~", 1) for e in m["expect"].split(",")]
     if exp[0][0] == "translator":
         return None if tr.returncode and exp[0][1] in tr.stderr else f"translator: {tr.stderr.strip() or 'accepted'}"
     if tr.returncode:
         return "translator: " + tr.stderr.strip()
-    name = re.findall(r"^(\w+): \d+ instructions", tr.stdout, re.M)[-1]
-    f = os.path.join(OUT, name + ".dfy")
+    # verify every routine of the target spec (the mutated one, or `upto`'s): a spec file may hold
+    # several, and the mutant's check may be in any of them
+    target = src if "upto" not in m else open(os.path.join(H, "specs", m["upto"] + ".pcvs")).read()
     env = dict(os.environ, CORES=os.environ.get("CORES", "8"), VTL=os.environ.get("VTL", "120"))
-    r = subprocess.run(["timeout", "300", os.path.join(H, "run.sh"), f, "--resource-limit", os.environ.get("RLIMIT", "400000000")],
-                       capture_output=True, text=True, env=env, cwd=OUT)
-    lines = open(f).read().split("\n")
     fails = []
-    for ln, msg in re.findall(rf"{name}\.dfy\((\d+),\d+\): Error: (.*)", r.stdout):
-        n = int(ln)
-        if "out of resource" in msg and "split_here" in lines[n - 1]:
-            # Z3 gave up on the VC that starts here: it stands for every check in that VC, at the pcs
-            # of the code it covers (up to the next split)
-            vc = []
-            for l in lines[n:]:
-                if "split_here" in l:
-                    break
-                vc.append(l)
-            pcs = re.findall(r"// @(0x[0-9a-f]+):", "\n".join(vc)) or [at_pc(lines, n)]
-            fails += [(pc, "out of resource | " + "\n".join(vc)) for pc in pcs]
-        else:
-            fails.append((at_pc(lines, n), msg + " | " + lines[n - 1]))
+    for name in re.findall(r"^routine (\w+)", target, re.M):
+        f = os.path.join(OUT, name + ".dfy")
+        r = subprocess.run(["timeout", "300", os.path.join(H, "run.sh"), f, "--resource-limit", os.environ.get("RLIMIT", "400000000")],
+                           capture_output=True, text=True, env=env, cwd=OUT)
+        lines = open(f).read().split("\n")
+        for ln, msg in re.findall(rf"{name}\.dfy\((\d+),\d+\): Error: (.*)", r.stdout):
+            n = int(ln)
+            if "out of resource" in msg and "split_here" in lines[n - 1]:
+                # Z3 gave up on the VC that starts here: it stands for every check in that VC, at the
+                # pcs of the code it covers (up to the next split)
+                vc = []
+                for l in lines[n:]:
+                    if "split_here" in l:
+                        break
+                    vc.append(l)
+                pcs = re.findall(r"// @(0x[0-9a-f]+):", "\n".join(vc)) or [at_pc(lines, n)]
+                fails += [(pc, "out of resource | " + "\n".join(vc)) for pc in pcs]
+            else:
+                fails.append((at_pc(lines, n), msg + " | " + lines[n - 1]))
     miss = [f"{p}~{s}" for p, s in exp if not any((p == "*" or p == fp) and s in t for fp, t in fails)]
     if miss:
         got = "; ".join(f"{p}: {t.strip()[:90]}" for p, t in fails) or "it verified"

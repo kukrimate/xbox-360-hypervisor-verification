@@ -1,6 +1,9 @@
 //! .pcvs spec files: `routine NAME @ ENTRY` blocks with `range LO HI`, `modifies`, `requires`,
 //! `hole LO, LEN`, `frame F`, `writes D, N`, `ensures`, `calls`, `saves`, `reveal`, `hint`,
-//! `carry`, `inline`, `ghost`, `vector`, `jumps PC T1 T2 ...`, `check PC EXPR`; `loop ADDR` blocks with `invariant` and `ghost`. Expressions are
+//! `carry`, `inline`, `ghost`, `vector`, `rely thread`, `jumps PC T1 T2 ...`, `check PC EXPR`,
+//! `stops PC ...`, `calls table PC CONTRACT BASE COUNT`, `implements CONTRACT`; `loop ADDR` blocks
+//! with `invariant` and `ghost`. `contract NAME` blocks declare a call contract without code
+//! (`reads`, `modifies`, `saves`, `requires`, `hole`, `ensures`, `ghost`). Expressions are
 //! Dafny; in requires/hole a register name means its entry value; `X_0` is X at the entry.
 //! Lifted stack slots are named `sl_mK` (offset -K from the entry r1) or `sl_pK`.
 use std::collections::BTreeMap;
@@ -37,6 +40,30 @@ pub struct Routine {
     pub vector: bool,
     /// the targets of the computed jump at each PC
     pub jumps: BTreeMap<u64, Vec<u64>>,
+    /// a `contract` block: a call contract without code (doc/pcvr-design.md, Syscalls)
+    pub contract: bool,
+    /// the registers a contract's callers pass (its parameters, with those its text mentions)
+    pub reads: Vec<String>,
+    /// the contract this routine implements: its header is the contract's
+    pub implements: Option<String>,
+    /// a vector under this thread's rely (Env), with calls and a hole (doc/pcvr-design.md, Syscalls)
+    pub rely_thread: bool,
+    /// the panic and other stops: a jump there ends the path, with no obligation (SPEC §1)
+    pub stops: Vec<u64>,
+    /// table calls: at PC, a call by CONTRACT to a word of the table at BASE (COUNT words); the
+    /// words are read from hv.bin by main.rs
+    pub table_calls: BTreeMap<u64, TableCall>,
+    /// data tables of the image: `table NAME BASE COUNT` defines NAME(m), the COUNT words at EA
+    /// BASE as in hv.bin (read by main.rs), and NAMEKept: Kept keeps them (they must be Stable)
+    pub tables: Vec<TableCall>,
+}
+
+#[derive(Default, Clone)]
+pub struct TableCall {
+    pub contract: String,
+    pub base: u64,
+    pub count: u64,
+    pub words: Vec<u64>,
 }
 
 pub fn hex(s: &str) -> Res<u64> {
@@ -113,6 +140,11 @@ pub fn parse(path: &str) -> Res<Vec<Routine>> {
             cur_loop = None;
             continue;
         }
+        if kw == "contract" {
+            rs.push(Routine { name: rest.to_string(), file: path.to_string(), contract: true, ..Default::default() });
+            cur_loop = None;
+            continue;
+        }
         let r = rs.last_mut().ok_or(format!("{at}: {kw} outside a routine"))?;
         match kw {
             "range" => {
@@ -153,6 +185,14 @@ pub fn parse(path: &str) -> Res<Vec<Routine>> {
                 r.ranges.push((lo, hi));
             }
             "vector" => r.vector = true,
+            "rely" if rest == "thread" => r.rely_thread = true,
+            "reads" => r.reads.extend(words(rest)),
+            "implements" => r.implements = Some(rest.to_string()),
+            "stops" => {
+                for w in words(rest) {
+                    r.stops.push(hex(&w)?);
+                }
+            }
             "jumps" => {
                 let w = words(rest);
                 let ts = w[1..].iter().map(|t| hex(t)).collect::<Res<Vec<u64>>>()?;
@@ -167,7 +207,23 @@ pub fn parse(path: &str) -> Res<Vec<Routine>> {
                 r.hints.entry(hex(a)?).or_default().push(format!("assert {};  // check", e.trim()));
             }
             "slots" => return Err(format!("{at}: `slots` is gone: with `frame`, stack slots are lifted to variables (sl_mK)")),
+            "calls" if rest.starts_with("table") => {
+                let w = words(&rest["table".len()..]);
+                if w.len() != 4 {
+                    return Err(format!("{at}: calls table PC CONTRACT BASE COUNT"));
+                }
+                let tc = TableCall { contract: w[1].clone(), base: hex(&w[2])?, count: hex(&w[3])?, words: vec![] };
+                r.calls.push(w[1].clone());
+                r.table_calls.insert(hex(&w[0])?, tc);
+            }
             "calls" => r.calls.extend(words(rest)),
+            "table" => {
+                let w = words(rest);
+                if w.len() != 3 {
+                    return Err(format!("{at}: table NAME BASE COUNT"));
+                }
+                r.tables.push(TableCall { contract: w[0].clone(), base: hex(&w[1])?, count: hex(&w[2])?, words: vec![] });
+            }
             "loop" => {
                 let a = hex(rest)?;
                 r.loops.entry(a).or_default();

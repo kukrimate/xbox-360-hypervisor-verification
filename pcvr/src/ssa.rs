@@ -237,6 +237,7 @@ pub fn build(f: &Func<V>, idom: &[usize]) -> Func<SV> {
                 }
                 S::FrameGuard { pc, n, kk, own } => S::FrameGuard { pc: *pc, n: *n, kk: *kk, own: r.cur(own) },
                 S::Assert(e, w) => S::Assert(r.e(e), w),
+                S::In(e, p, ws) => S::In(r.e(e), p.clone(), ws.clone()),
                 S::NonZero(e, z) => S::NonZero(r.e(e), *z),
                 S::Call { name, ret, params, outs } => {
                     let ret = r.cur(ret);
@@ -260,6 +261,7 @@ pub fn build(f: &Func<V>, idom: &[usize]) -> Func<SV> {
             T::Goto(t) => T::Goto(*t),
             T::If(c, a, e) => T::If(r.e(c), *a, *e),
             T::Ret(xs) => T::Ret(xs.iter().map(|(o, v)| (o.clone(), r.cur(v))).collect()),
+            T::Stop => T::Stop,
         };
         for s in f.blocks[b].term.succs() {
             for j in (0..preds[s].len()).filter(|&j| preds[s][j] == b) {

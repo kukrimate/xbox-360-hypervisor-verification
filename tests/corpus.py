@@ -18,7 +18,7 @@ import os, re, subprocess, sys
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(H, "out")
 # in dependency order: a routine may call those before it
-SPECS = ["lock", "release", "getversion", "memset", "far", "h5d", "refill"]
+SPECS = ["handler", "lock", "release", "getversion", "memset", "far", "h5d", "refill", "syscall", "helpers", "handlers", "farstubs"]
 
 def expected():
     exp = set()
@@ -45,9 +45,13 @@ def main():
     if tr.returncode:
         print(tr.stdout + tr.stderr); return 1
     for l in tr.stdout.splitlines():
-        if "difftest" in l:
+        if "difftest" in l or "table call" in l:
             print(l)
-    names = re.findall(r"^(\w+): \d+ instructions", tr.stdout, re.M)
+    # the examples of lib/Pcode.dfy's non-trivial operations
+    pt = subprocess.run([os.path.join(H, "run.sh"), os.path.join(H, "tests/PcodeTest.dfy")], capture_output=True, text=True, cwd=os.path.join(H, "tests"))
+    if "0 errors" not in pt.stdout:
+        print("tests/PcodeTest.dfy: " + pt.stdout.strip()); return 1
+    names = re.findall(r"^(\w+): (?:\d+ instructions|contract)", tr.stdout, re.M)
     env = dict(os.environ, CORES=os.environ.get("CORES", "8"), VTL=os.environ.get("VTL", "120"))
     rlimit = os.environ.get("RLIMIT", "400000000")
     got = set(); bad = 0

@@ -86,7 +86,7 @@ pub fn walk(
                 match t {
                     Target::Ea(a) | Target::InlRet(_, a) | Target::AfterCall(a) => jumps.push((*a, st.clone())),
                     Target::Table(_, ts) => jumps.extend(ts.iter().map(|&a| (a, st.clone()))),
-                    Target::Dyn(_) | Target::Exit => {}
+                    Target::Dyn(_) | Target::Exit | Target::Stop => {}
                 }
                 out.push(s.clone());
             }

@@ -1,0 +1,49 @@
+# Small shared routines called by the syscall handlers (Lean: PROOF.md, Function summaries, branch
+# `lean`). Their contracts state what the callers use.
+
+# 0x1804: invalidates the TLB entries of the page r3 (tlbiel, A1: no effect on the modelled state)
+routine TlbInv @ 0x1804
+  range 0x1804 0x1834
+  modifies r3 r5 r6 crall
+
+# 0x6a0: r3 + the SoC base 0x8000_0200_0000_0000 (a real-mode EA: RA 0x200_0000_0000 + r3)
+routine SocBase @ 0x6a0
+  range 0x6a0 0x6b0
+  modifies r3 r4
+  ensures  r3 == r3_0 + 0x8000_0200_0000_0000 && r4 == 0x8000_0200_0000_0000
+
+# 0x29d8: the kernel buffer [r3, r3 + r4) checked to lie in [0x4_0000, 0x2000_0000) (32-bit
+# compares), as a real-mode EA (bit 63 set); the panic otherwise
+routine KBuf @ 0x29d8
+  range 0x29d8 0x2a10
+  stops 0x218
+  modifies r3 r10 r11 r12 crall
+  ensures  (r3_0 - 0x4_0000) & 0xffff_ffff <= 0x1ffb_ffff
+  ensures  r4 & 0xffff_ffff <= (0x2000_0000 - r3_0) & 0xffff_ffff
+  ensures  r3 == (r3_0 & 0xffff_ffff) | 0x8000_0000_0000_0000
+
+# 0x204: the panic unless r3 is the word at r2 + 0x1_0000
+routine Check204 @ 0x204
+  range 0x204 0x214
+  stops 0x218
+  modifies r11 crall
+
+# 0xd7c: flushes the data and instruction cache lines of [r3, r3 + r4) (dcbf, icbi: A1, no effect)
+routine Flush @ 0xd7c
+  range 0xd7c 0xdc4
+  modifies r3 r4 CTR crall
+
+# 0x3c4: zeroes r4 cache lines of 128 bytes from r3 (dcbzl), r3 line-aligned
+routine ZeroLines @ 0x3c4
+  range 0x3c4 0x3dc
+  modifies r3 CTR crall
+  requires r3 & 0x7f == 0 && r4 <= 0x100_0000
+  writes   r3, r4 << 7
+loop 0x3d0
+  invariant 1 <= CTR && CTR <= r4_0 && r3 == r3_0 + ((r4_0 - CTR) << 7)
+
+# 0x2bb8: r3 := 0 (also the handler of 0x06, 0x07 and 0x77; called by the far function of 0x6f)
+routine Ret0 @ 0x2bb8
+  range 0x2bb8 0x2bbc
+  modifies r3
+  ensures  r3 == 0

@@ -1,0 +1,25 @@
+# The system call interrupt 0xc00: the dispatcher (SOFTWARE.md §6; Lean Syscall.syscall,
+# Hv/Syscall.lean, SPEC §5.4; doc/pcvr-design.md, Syscalls). From the vector with HSPRG0/HSPRG1 as
+# boot sets them and the syscall table of the image, under this thread's rely (Env): every store
+# passes StoreOK, every jump goes to an instruction, the table call 0xb58 goes to a word of the
+# table and is a call by the contract Handler, and every rfid satisfies ExitOK (G1). The panic
+# 0x218 is out of scope (SPEC §1).
+routine Syscall @ 0xc00
+  vector
+  rely thread
+  range 0x998 0xbf4
+  range 0xc00 0xc30
+  stops 0x218
+  calls table 0xb58 Handler 0x2_0001_5fd0 0x78
+  # the whole thread stack: the dispatcher pushes r2 at h1 + 0x1ef8, its handlers use the rest
+  hole RealAddr(h1 + 0x200), 0x1d00
+  # G2 is open (SPEC §5.4): no claim about the registers at exit
+  modifies CTR LR SPRG0 SRR0 SRR1 crall xer_so r2Save r0 r1 r2 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 r13
+  modifies r14 r15 r16 r17 r18 r19 r20 r21 r22 r23 r24 r25 r26 r27 r28 r29 r30 r31
+  modifies TBLw TBUw CTRLw
+  requires HSPRG1 == h1 && HSPRG0 & 0xffff_ffff_ffff_8fff == 0x62_001b_0000
+  requires BootFacts(mem) && FarPtr(mem) && FarTab(mem)
+  hint 0xb30 Syscall_Tb58At(h1, RealAddr(h1 + 0x200), 0x1d00, mem_0, mem, r1 + r4);
+  hint 0xb58 BootKept(h1, RealAddr(h1 + 0x200), 0x1d00, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1d00, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1d00, mem_0, mem);
+  ensures ExitOK(SRR0_0, SRR1_0, SRR0, SRR1)
+  reveal RealAddr, ExitOK, FreeStore, SocAllow, InHole, StoreT, FreeStoreT, InStack, StackR, InR, Stable, Boot, LockWord, OwnedCell, ValidH1

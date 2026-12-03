@@ -1,0 +1,144 @@
+# Syscall handlers without calls, each verified against the contract Handler (specs/handler.pcvs):
+# entered by the dispatcher's table call 0xb58 and returning to 0xb5c (doc/pcvr-design.md, Syscalls).
+# Named by syscall number; the dispatcher's table (EA 0x2_0001_5fd0) gives the entries.
+
+# 0x01: on thread 0 (PIR 0), programs SoC registers (on the allow-list, SPEC §3.4) and CTRL
+routine H01 @ 0xc44
+  range 0xc44 0xce4
+  implements Handler
+  reveal ExitOK, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, RealAddr
+
+# 0x03: invalidates the TLB (tlbiel, A1: no effect on the modelled state)
+routine H03 @ 0x1838
+  range 0x1838 0x186c
+  implements Handler
+  reveal ExitOK
+
+# 0x06, 0x07, 0x77: return 0
+routine H06 @ 0x2bb8
+  range 0x2bb8 0x2bbc
+  implements Handler
+  reveal ExitOK
+
+# 0x0a: clears the timebase
+routine H0a @ 0xc34
+  range 0xc34 0xc40
+  implements Handler
+  reveal ExitOK
+
+# 0x0e: returns 0
+routine H0e @ 0x177c
+  range 0x177c 0x1780
+  implements Handler
+  reveal ExitOK
+
+# 0x31: a word of one of two tables at r2 + 0x1_0ec0 and r2 + 0x1_0fc0, by r3
+routine H31 @ 0x5088
+  range 0x5088 0x50d0
+  implements Handler
+  reveal ExitOK
+
+# 0x32: the hv.bin header word at 0x30
+routine H32 @ 0x5b38
+  range 0x5b38 0x5b3c
+  implements Handler
+  reveal ExitOK
+
+# 0x53: a status byte at r2 + 0x1_6620, if bit 2 of the header word at 0x30 is set
+routine H53 @ 0x6738
+  range 0x6738 0x6758
+  implements Handler
+  reveal ExitOK
+
+# 0x58, 0x5a: a doubleword through the pointer at r2 + 0x1_6628, unless flags say not
+routine H58 @ 0x6c48
+  range 0x6c48 0x6c90
+  implements Handler
+  reveal ExitOK
+routine H5a @ 0x6d08
+  range 0x6d08 0x6d50
+  implements Handler
+  reveal ExitOK
+
+# 0x5c: the doubleword at r2 + 0x1_6618
+routine H5c @ 0x6dc8
+  range 0x6dc8 0x6dd0
+  implements Handler
+  reveal ExitOK
+
+# ---- handlers with calls (specs/helpers.pcvs) ----
+
+# 0x04: invalidates the TLB entries of a page (TlbInv)
+routine H04 @ 0x2510
+  range 0x2510 0x253c
+  calls TlbInv
+  implements Handler
+  frame 0x60
+  reveal ExitOK, RealAddr, ValidH1
+
+# 0x0d: a SoC register (RA 0x200_0006_1010, on the allow-list) := r3 << 56
+routine H0d @ 0x2540
+  range 0x2540 0x2580
+  calls SocBase
+  implements Handler
+  frame 0x60
+  saves r31
+  reveal ExitOK, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, RealAddr, ValidH1
+
+# 0x44: sets or clears bit 8 of a SoC register (RA 0x200_0006_11a0, on the allow-list) by r3 == 0
+routine H44 @ 0x8d88
+  range 0x8d88 0x8df8
+  calls SocBase
+  implements Handler
+  frame 0x60
+  saves r31
+  reveal ExitOK, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, RealAddr, ValidH1
+
+# 0x08: reads a SoC register r3 (allowed offsets only), else 0
+routine H08 @ 0x2588
+  range 0x2588 0x26c4
+  implements Handler
+  calls SocBase
+  frame 0x60
+  saves r31
+  reveal ExitOK, RealAddr, ValidH1
+
+# 0x09: writes a SoC register r3 := r4 (allowed offsets only: the allow-list of SPEC §3.4)
+routine H09 @ 0x26c8
+  range 0x26c8 0x27ec
+  implements Handler
+  calls SocBase
+  frame 0x70
+  saves r31
+  reveal ExitOK, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, RealAddr, ValidH1
+
+# 0x34: copies the factory challenge into the kernel's buffer r3 (checked by KBuf)
+routine H34 @ 0x4250
+  range 0x4250 0x42d0
+  implements Handler
+  calls KBuf
+  frame 0x60
+  reveal ExitOK, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, RealAddr, ValidH1
+loop 0x42a4   # the copy of 20 bytes from r2 + 0x1_6640: CTR bytes left, r3 real-mode below 2^30
+  invariant 1 <= CTR && CTR <= 0x14 && r11 == r2_0 + 0x1_6640 + 0x14 - CTR
+  invariant r3 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r3 & 0x3fff_ffff) + CTR <= 0x2000_0000
+
+# 0x0b: zeroes the kernel's page r3 (page number), checked to lie in [0x4_0000, 0x2000_0000); the panic
+# otherwise (a `bl 0x218`)
+routine H0b @ 0x2af0
+  range 0x2af0 0x2b6c
+  implements Handler
+  stops 0x218
+  calls ZeroLines
+  frame 0x60
+  saves r31
+  reveal ExitOK, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, RealAddr, ValidH1
+hint 0x2b50 reveal RangeFree();   # the page: real-mode, below 0x2000_0000
+
+# 0x0c: flushes the caches over the kernel's range [r3, r3 + r4), clipped to [0x4_0000, 0x2000_0000)
+routine H0c @ 0x2a80
+  range 0x2a80 0x2ae8
+  implements Handler
+  calls Flush
+  frame 0x60
+  reveal ExitOK, RealAddr, ValidH1

@@ -36,3 +36,9 @@ lemma SlotStore(h1: bv64, pc: bv64, own: bv16, top: bv64, F: bv64, j: bv64, sz: 
 {
   FrameStore(h1, pc, own, top, F, top - F + j, sz);
 }
+
+// a lifted routine's frame [RealAddr(top - F), + F) lies in the hole [lo, lo + len) of the contract it
+// implements (A16: the lifted slots lie in the hole)
+predicate FrameIn(top: bv64, F: bv64, lo: bv64, len: bv64) {
+  F <= len && RealAddr(top - F) - lo <= len - F
+}

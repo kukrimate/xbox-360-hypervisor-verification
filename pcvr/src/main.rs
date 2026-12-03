@@ -25,7 +25,7 @@ mod slots;
 mod spec;
 mod stack;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn run() -> pcode::Res<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -50,11 +50,41 @@ fn run() -> pcode::Res<()> {
     let out = opt("-o", "gen".into());
     let difftest: u64 = opt("--difftest", "0".into()).parse().map_err(|_| "--difftest takes a number".to_string())?;
     let pcode_path = opt("--pcode", format!("{}/../data/pcode.json", env!("CARGO_MANIFEST_DIR")));
+    let image_path = opt("--image", format!("{}/../hv.bin", env!("CARGO_MANIFEST_DIR")));
     let prog = pcode::load(&pcode_path)?;
+    let image = std::fs::read(&image_path).map_err(|e| format!("{image_path}: {e}"))?;
+    let mut specs: BTreeMap<String, spec::Routine> = BTreeMap::new();
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let mut contracts: BTreeMap<String, ir::Contract> = BTreeMap::new();
+    // for the coverage of table calls: (routine, pc, contract, words), and each contract's implementers
+    let mut tables: Vec<(String, u64, String, Vec<u64>)> = vec![];
+    let mut impls: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
     for path in &args {
-        for r in spec::parse(path)? {
+        for mut r in spec::parse(path)? {
+            for t in r.tables.iter_mut() {
+                t.words = table_words(&image, t.base, t.count)?;
+            }
+            if r.contract {
+                let (text, c) = emit::gen_contract(&prog, &r)?;
+                let file = format!("{out}/{}.dfy", r.name);
+                let hdr = "include \"../lib/Pcode.dfy\"\ninclude \"../platform/Hv.dfy\"\n\n";
+                std::fs::write(&file, hdr.to_string() + &text).map_err(|e| format!("{file}: {e}"))?;
+                println!("{}: contract, {} parameters, {} outputs", r.name, c.params.len(), c.outs.len());
+                contracts.insert(r.name.clone(), c);
+                specs.insert(r.name.clone(), r);
+                continue;
+            }
+            if let Some(cn) = r.implements.clone() {
+                let c = specs.get(&cn).ok_or(format!("{}: implements {cn}: no such contract (translate it first)", r.name))?;
+                implement(&mut r, c)?;
+            }
+            for (pc, tc) in r.table_calls.iter_mut() {
+                tc.words = table_words(&image, tc.base, tc.count)?;
+                tables.push((r.name.clone(), *pc, tc.contract.clone(), tc.words.clone()));
+            }
+            if let Some(cn) = &r.implements {
+                impls.entry(cn.clone()).or_default().insert(r.entry);
+            }
             let cfg = lift::lift(&prog, &r, &contracts)?;
             let frame = match &r.frame {
                 Some(f) => Some(legacy::parse_num(f).ok_or(format!("{}: frame {f} is not a number", r.name))?),
@@ -76,7 +106,9 @@ fn run() -> pcode::Res<()> {
                 (t, c)
             };
             let mut hdr = String::from("include \"../lib/Pcode.dfy\"\ninclude \"../platform/Hv.dfy\"\n");
-            for c in &r.calls {
+            let mut incl: BTreeSet<&String> = r.calls.iter().collect();
+            incl.extend(r.implements.iter());
+            for c in incl {
                 hdr += &format!("include \"{c}.dfy\"\n");
             }
             if !slots.is_empty() {
@@ -90,7 +122,43 @@ fn run() -> pcode::Res<()> {
             contracts.insert(r.name.clone(), contract);
         }
     }
+    // the table calls are sound for targets that implement the contract: report those that do here
+    for (n, pc, cn, ws) in &tables {
+        let ws: BTreeSet<u64> = ws.iter().copied().collect();
+        let have = impls.get(cn).cloned().unwrap_or_default();
+        let (done, todo): (Vec<u64>, Vec<u64>) = ws.iter().partition(|w| have.contains(w));
+        let hx = |v: &[u64]| v.iter().map(|w| format!("{w:#x}")).collect::<Vec<_>>().join(" ");
+        println!("{n}: table call {pc:#x}: {} targets; implementing {cn} here: {} [{}]; assumed: {} [{}]", ws.len(), done.len(), hx(&done), todo.len(), hx(&todo));
+    }
     Ok(())
+}
+
+/// a routine that implements a contract takes the contract's requires, ensures, ghost, hole,
+/// modifies and saves; its own spec adds only what is local (frame, saves, calls, loops, hints)
+fn implement(r: &mut spec::Routine, c: &spec::Routine) -> pcode::Res<()> {
+    if !r.requires.is_empty() || !r.ensures.is_empty() || r.ghost.is_some() || !r.modifies.is_empty() || r.writes.is_some() {
+        return Err(format!("{}: implements {}: requires, ensures, ghost, modifies and writes come from the contract", r.name, c.name));
+    }
+    if r.hole.is_some() && r.frame.is_none() {
+        return Err(format!("{}: implements {}: the hole comes from the contract", r.name, c.name));
+    }
+    r.requires = c.requires.clone();
+    r.ensures = c.ensures.clone();
+    r.ghost = c.ghost.clone();
+    r.hole = c.hole.clone();
+    r.modifies = c.modifies.clone();
+    r.saves.extend(c.saves.iter().cloned());
+    Ok(())
+}
+
+/// the words of a table in hv.bin: `count` big-endian words from EA `base` (image offset: its low
+/// 32 bits, as code in image page k runs at EA (2k) << 32 | offset, SPEC A1)
+fn table_words(image: &[u8], base: u64, count: u64) -> pcode::Res<Vec<u64>> {
+    let off = (base & 0xffff_ffff) as usize;
+    if base >> 32 != 2 * (off as u64 >> 16) || off + 4 * count as usize > image.len() {
+        return Err(format!("table at {base:#x}: not in the image as loaded"));
+    }
+    Ok((0..count as usize).map(|i| u32::from_be_bytes(image[off + 4 * i..off + 4 * i + 4].try_into().unwrap()) as u64).collect())
 }
 
 /// the differential test of SSA construction and the optimizer (doc/pcvr-design.md)

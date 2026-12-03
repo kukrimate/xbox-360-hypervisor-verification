@@ -122,6 +122,26 @@ Refill's store guard at 0x11a4 costs 0.1M alone and 30M in place, while 200 unre
 assignments added to the probe cost only 0.3M more. Which part of the context is to blame is open
 (next step: cut down the SMT query itself). It is within the corpus cap of 400M.
 
+The dispatcher (2026-12-03) showed that the context also includes code *after* the goal. Its store
+guard at 0xc0c cost 3M with the method cut just after the guard's VC (`assume false;`, probe only),
+and 116M–360M in place. Bisecting the cut point found two culprits, both large propositional
+structure that the goal does not need:
+- **A 118-way disjunction:** the table call's "the target is one of the words", as the lemma's
+  postcondition and as the call's check. Now a predicate `{routine}_T{pc}In(t)`, hidden by
+  `hide *` and revealed only inside the check's `by` block. Elsewhere it is one atom.
+- **A transparent data predicate** (`FarTab`, 560 byte equalities) assumed after its `Kept`
+  lemma. Its bytes matched the `Rd8` triggers of every `Env` step: 305M with the call, 31M
+  without. Data-table predicates are now `opaque`, revealed only in their own lemmas and in the
+  hints that read a word.
+
+The dispatcher's largest VC went from 286M (and time-outs) to 64M. The same probes showed two
+smaller rules for generated text:
+- emit constants as plain literals, not `(c as bv64)`: each cast has a range check, and 560 of
+  them nested under one `&&` chain timed out a predicate's well-formedness check;
+- state a table's words as bytes, not as 4-byte loads, for the `Kept` lemma: as loads its cost
+  grew quadratically with the table (32 words: 18M; 140 words: over the cap), as bytes 140 words
+  cost 4.9M.
+
 **Measuring.** The corpus runner (`tests/corpus.py`) caps each VC by Z3's resource count
 (`--resource-limit`, 400M) rather than by time, because times vary with the machine's load: Far's
 largest VC passed alone at 18 s and timed out at 30 s in the next run. The counts are not
@@ -431,7 +451,7 @@ segment 8/9 and user-mode paths need the PTE and root shapes. Mutation check: dr
 **Out of scope here, as in Lean:** I3 (the sibling lock), G2, `0x400` (the same handlers; a second
 spec once `0x300` verifies).
 
-## Syscalls: the dispatcher and the handler contract (design, 2026-12-03, for review)
+## Syscalls: the dispatcher and the handler contract (implemented 2026-12-03)
 
 ### Goal
 Reproduce Lean's `Syscall.syscall` (branch `lean`, `Hv/Syscall.lean`; SPEC §5.4) in two independent
@@ -507,60 +527,61 @@ contract Handler
   `implements Handler`. Their current `requires` are the contract's first line.
 
 ### 2. The table call
-A spec line names the call site, the table and the contract:
+A spec line names the call site, the contract and the table (base EA, number of words):
 
 ```
-calls table 0xb58 0x2_0001_5fd0 0x78 Handler
+calls table 0xb58 Handler 0x2_0001_5fd0 0x78
 ```
 
-pcvr emits two things at the `blrl`:
-- `assert SysEntry(LR);`, where `SysEntry(t)` is the disjunction of the 118 table values;
-- then a call by the contract `Handler`.
-
-- **Where the values come from.** A generated, committed file `platform/SysTable.dfy` holds
-  `SysEntry` and `SysTable(m)`: the 120 table words of hv.bin, as loads from m. It also holds the
-  lemma `SysTableEntry(m, i)`: `SysTable(m) && i < 0x78 ==> SysEntry(Load(m, …, 4))`, by an `if`
-  chain like `ImageEntry`.
-- **Keeping it honest.** `tests/corpus.py` regenerates the file from hv.bin and fails if it
-  differs.
-- **Why the assertion.** The abstract call is sound only for a target that implements `Handler`.
-  The assertion ties the target to the table, and the corpus checks the table's entries against
-  the handler specs.
-- **The memory argument.** The dispatcher requires `SysTable(mem)` at `0xc00`. Its range is
-  `Stable`, and every rely and every `MemPost` keeps `Stable`, so the table still holds at
-  `0xb58`.
-- **What "verified" means.** The dispatcher is VERIFIED for any table. The full syscall result
-  additionally needs every `SysEntry` value to have a verified `implements Handler` spec. The
-  corpus prints the targets still missing.
+- **The words.** pcvr reads them from hv.bin at each translation (`--image`, default `hv.bin`; image
+  offset = the EA's low 32 bits, SPEC A1). They go into the routine's own file, which avoids a
+  committed copy that could drift from hv.bin:
+  - the opaque predicate `Syscall_Tb58(m)`: the 120 words as loads from m. The dispatcher
+    requires it of its entry memory (obligation 7: the table is in `Stable`);
+  - the predicate `Syscall_Tb58In(t)`: t is one of the 118 distinct words;
+  - the lemma `Syscall_Tb58At(h1, lo, len, m0, m, ea)`: if `m` kept `m0` (`Kept`, so `Stable` is
+    unchanged) and `ea` is a word of the table, then the word loaded at `ea` satisfies
+    `Syscall_Tb58In`. Its proof is an `if` chain over the 120 addresses. The spec calls it as a
+    hint at the load `0xb30`.
+- **At the call** (`blrl`, a `CALLIND` that links): pcvr asserts `Syscall_Tb58In(target)`
+  (`// the call goes to a table target`), revealing the predicate only for that check (see
+  Measuring). Then it calls by the contract, as for a direct call.
+- **Coverage.** The call is sound for targets that implement the contract. pcvr prints, for each
+  table call, the targets with an `implements` spec in the run and the targets still assumed;
+  `tests/corpus.py` prints that line. The dispatcher is VERIFIED for any table whose targets meet
+  `Handler`. The full syscall result also needs every target verified.
 
 ### 3. A vector with the thread's rely
 Refill runs under `EnvV`: others keep only the stable and boot ranges, and its stores may not reach
 the stack (`StoreOK` with hole 0, 0). The dispatcher writes its stack and relies on the pushed r2
-surviving the call, so a vector spec gets a new line, `rely thread`:
-- the environment step becomes `Env(h1, own, mem)`, whose `Rely` keeps this thread's stack;
-- the store guard becomes `StoreOK` with the whole thread stack as hole, `RealAddr(h1 + 0x200)`,
-  0x1d00;
-- the postcondition stays `MemPostV`. A new lemma `KeptVEnvT` keeps `KeptV` across `Env`, since
-  `Rely` keeps every `Stable` and `Boot` byte.
-- Calls are then allowed in a vector, which the translator now refuses: with `rely thread` the
-  memory relation across a call is `MemPost`, as for routines.
+surviving the call. So a vector spec may say `rely thread`. pcvr then treats its memory as a
+routine's:
+- the environment step is `Env(h1, own, mem)`, whose `Rely` keeps this thread's stack;
+- the spec's `hole` is the store guard's hole and the postcondition's (`MemPost`). The dispatcher's
+  hole is the whole stack, `RealAddr(h1 + 0x200)`, 0x1d00, which makes `MemPost` the same as
+  `MemPostV`;
+- calls are allowed, with `KeptCall` as in routines.
+
+No `KeptV` lemmas were needed, unlike the design's first draft.
 
 ### 4. The dispatcher's spec
-`specs/syscall.pcvs`, about 40 lines:
+`specs/syscall.pcvs`:
 - `routine Syscall @ 0xc00`, with `vector` and `rely thread`;
-- the dispatcher's ranges;
-- `calls table … Handler`;
-- `requires` as `Base`:
+- ranges `0x998`–`0xbf4` and `0xc00`–`0xc30`;
+- `stops 0x218`: a branch to the panic ends the path with no obligation (`while true`, out of
+  scope, SPEC §1);
+- `calls table 0xb58 Handler …`;
+- `requires`:
   - HSPRG0 and HSPRG1 as boot sets them;
-  - `SysTable(mem)`, `Image(mem)`, `BootFacts(mem)`;
-  - `own == 0`;
+  - `BootFacts(mem)`, for the handlers;
+  - the table predicate, added by pcvr;
+  - `own == 0`, as for every vector;
 - `ensures ExitOK(SRR0_0, SRR1_0, SRR0, SRR1)`;
-- loop invariants at `0x9cc`, `0xac8` and `0xbc0`, ported from Lean's `A`:
-  - r13 = HSPRG0;
-  - at `0x9cc`, SRR1[HV] = 0 (SRR1 was loaded as a word from S at `0x998`);
-- a cut point at `0xb1c` with r0 < 0x78.
+- `modifies` every register the handlers may change (G2 is open);
+- two hints: the table lemma at `0xb30`, and `BootKept` before the call.
 
-The panic `0x218` is an exit with no conditions (out of scope, SPEC §1).
+The three SLB loops need no invariants: the facts used after them (r13, SRR0, SRR1) are not written
+in the loops, and the structurer carries such values across loops.
 
 ### 5. Decisions taken (each follows Lean, or is the only sound choice)
 - **r14–r31 are not preserved by the contract.** G1 and G3 do not need them. What the kernel gets
@@ -571,29 +592,53 @@ The panic `0x218` is an exit with no conditions (out of scope, SPEC §1).
 - **`reads` and `modifies` are explicit lists, grown as handlers are ported.** "Every register"
   would put several hundred registers into each method header. Growing a list changes the
   dispatcher's call, which is then re-verified (seconds).
+- **An implementer may prove more than the contract** (more `saves`, lifted slots in its own
+  frame). The call is sound because the implementer's ensures imply the contract's. pcvr builds
+  both from the same text, so they coincide except for the extra `saves`.
 
-### 6. Steps
-1. **Spec language** (`spec.rs`): `contract` blocks, `implements`, `calls table`, `rely thread`.
-2. **Emitter:**
-   - `Handler.dfy` from a contract;
-   - headers of implementing handlers;
-   - the table call;
-   - the thread rely in vectors;
-   - the translator checks of §1.
-3. **`platform/SysTable.dfy`:** its generator, and the corpus check against hv.bin.
-4. **Restate** GetVersion and 0x5d as `implements Handler`. The corpus must still pass, with 0x5d
-   still failing at `0x6e1c` only.
-5. **Write `specs/syscall.pcvs`** and verify the dispatcher. Any time-out is debugged with tiny
-   probes first.
-6. **New mutants:**
-   - a target missing from `SysEntry` (fails the table assertion);
-   - a handler that clobbers r13 (fails its contract);
-   - a handler that keeps a lock (fails `own == 0`);
-   - a dispatcher spec that assumes more than the contract gives (fails at `0xb5c`).
-7. **SPEC §5.4:** the dispatcher's status, and the list of handlers verified and missing.
+### 6. Translator checks
+- An implementer reads only the contract's parameters and writes only its outputs (an error
+  otherwise: add the register to the contract's `reads` or `modifies`). Its `requires`, `ensures`,
+  `ghost`, `modifies` and hole come from the contract, and pcvr refuses them in the implementer's
+  spec.
+- The contract's header cannot name the implementer's instructions, so pcvr asserts at the
+  implementer's entry that `ret` is not one of them.
+- An implementer's lifted frame lies in the contract's hole (`FrameIn`, `lib/Lift.dfy`).
+- A table call must link (`blrl`, `bctrl`).
 
-After this, porting a handler means writing one spec with `implements Handler`. The 41 handlers that
-Lean proved are the first batch.
+### 7. Mutants (tests/mutants.txt)
+Each of these fails where intended:
+- without the table lemma, the target of `0xb58` is unknown;
+- a table one word short: the lemma's precondition fails at `0xb30`;
+- a dispatcher hole without the push: `StoreOK` fails at `0xb4c`;
+- a contract that keeps r3: GetVersion fails its postcondition;
+- a contract without `ExitOK`: the dispatcher fails G1 at `0xb98`;
+- a contract that may change LR: the dispatcher fails "the call returns after the bl";
+- vacuity: each of the five `rfid` exits is reachable.
+
+`tests/mutants.py` has an `upto:` key for these: a mutant of `handler.pcvs` verifies the implementer
+or the caller named by `upto`. It verifies every routine of the target spec file. Until 2026-12-03 it
+verified only the last one translated, which was the right one only because each spec file held one
+routine. With `handlers.pcvs`, a vacuity mutant of H09 seemed to survive because H0c was verified.
+
+### 8. Data tables and the far-call stubs
+63 of the table's targets (`0xb170`–`0xb368`) are stubs `li r11,K; b 0x77c`. `0x77c` loads the far
+table's address from EA 0x80, then word K of the far table (EA 0xae80), and jumps (`bctr`) to the
+far EA `w << 17 | w`: image page k runs at EA 2k << 32 (SPEC A1). LR is still 0xb5c, so the far
+function returns to the dispatcher.
+
+- **`table NAME BASE COUNT`** (in any spec block) defines the opaque predicate NAME(m), the words
+  of hv.bin as byte equalities, and the lemma NAMEKept: memory that kept m0 (`Kept`) keeps them.
+  The lemma is proven only if the words are `Stable`. The contract `Handler` defines `FarPtr`
+  (EA 0x80, one word) and `FarTab` (EA 0xae80, 0x8c words) and requires both. The dispatcher
+  requires them too, and keeps them to the call by a hint.
+- **A stub's spec** (`specs/farstubs.pcvs`, written by a script from the stub and the far
+  function's reachable code) is one routine: the stub, `0x77c`–`0x784`, `0x7c8`–`0x7d4`, and the
+  far function's ranges. `jumps 0x7d4 FAR` names the `bctr`'s one target, so pcvr checks the
+  computed EA. Two hints, one at each load, keep a table from entry and reveal it and `Load`.
+- **Calls to the panic** (`bl 0x218`) end the path, as branches to it do (`stops`).
+- A routine may now call a contract whose entry is shared with another routine's (H06 and `Ret0`
+  at `0x2bb8`): the lifter picks the one the routine `calls`.
 
 ## What `pcv.py` features carry over
 

@@ -54,6 +54,7 @@ pub fn eval(k: Opk, a: &[u64]) -> Option<u64> {
             x / y
         }
         Opk::Negate(s) => !b(0) & mask(s),
+        Opk::LzCount(s) => ((b(0) & mask(s)).leading_zeros() as u64) - (64 - 8 * s),
         Opk::TwoComp(s) => 0u64.wrapping_sub(b(0)) & mask(s),
         Opk::Cmp(op, s) => {
             let (x, y) = (b(0) & mask(s), b(1) & mask(s));
@@ -145,6 +146,7 @@ pub fn bits<X>(e: &E<X>, c: &Ctx<X>) -> u64 {
             }
             Opk::Div(s) => smear(b(0, a)) & mask(s),
             Opk::Negate(s) | Opk::TwoComp(s) | Opk::Shift(_, s) | Opk::SRight(s) => mask(s),
+            Opk::LzCount(_) => 0x7f,
             Opk::Cmp(..) | Opk::SLess(_) | Opk::Carry(_) => 1,
             Opk::ZExt(i, o) => b(0, a) & mask(i.min(o)),
             Opk::SExt(_, o) => mask(o),
@@ -355,7 +357,7 @@ pub fn simp<X: Clone + Eq>(e: &E<X>, c: &Ctx<X>) -> E<X> {
 
 fn each_e(s: &S<SV>, f: &mut dyn FnMut(&E<SV>)) {
     match s {
-        S::Set(_, e) | S::Assert(e, _) | S::NonZero(e, _) => f(e),
+        S::Set(_, e) | S::Assert(e, _) | S::In(e, ..) | S::NonZero(e, _) => f(e),
         S::Load { ea, .. } | S::Zero { ea, .. } => f(ea),
         S::Store { ea, v, .. } => {
             f(ea);
@@ -377,6 +379,7 @@ fn map_s(s: &S<SV>, f: &mut dyn FnMut(&E<SV>) -> E<SV>, v: &mut dyn FnMut(&SV) -
         S::Zero { pc, ea, own, mem, out } => S::Zero { pc: *pc, ea: f(ea), own: v(own), mem: v(mem), out: out.clone() },
         S::FrameGuard { pc, n, kk, own } => S::FrameGuard { pc: *pc, n: *n, kk: *kk, own: v(own) },
         S::Assert(e, w) => S::Assert(f(e), w),
+        S::In(e, p, ws) => S::In(f(e), p.clone(), ws.clone()),
         S::NonZero(e, z) => S::NonZero(f(e), *z),
         S::Call { name, ret, params, outs } => {
             S::Call { name: name.clone(), ret: v(ret), params: params.iter().map(|p| v(p)).collect(), outs: outs.clone() }
@@ -412,7 +415,7 @@ fn term_uses(t: &T<SV>) -> Vec<SV> {
     match t {
         T::If(c, ..) => reads(c, &mut u),
         T::Ret(xs) => u.extend(xs.iter().map(|x| x.1.clone())),
-        T::Goto(_) => {}
+        T::Goto(_) | T::Stop => {}
     }
     u
 }
@@ -522,7 +525,7 @@ fn sccp(f: &Func<SV>, vbits: &dyn Fn(&SV) -> u64) -> Func<SV> {
                     Lat::C(_) => vec![*a],
                     Lat::Bot => vec![*a, *e],
                 },
-                T::Ret(_) => vec![],
+                T::Ret(_) | T::Stop => vec![],
             };
             for s in succ {
                 if exec_edge.insert((b, s)) {

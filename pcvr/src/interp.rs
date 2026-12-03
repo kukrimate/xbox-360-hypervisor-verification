@@ -62,6 +62,7 @@ pub fn op(k: Opk, a: &[u64]) -> u64 {
         }
         Opk::Div(s) => (x & mask(s)).checked_div(y & mask(s)).unwrap_or(0),
         Opk::Negate(s) => !x & mask(s),
+        Opk::LzCount(s) => ((x & mask(s)).leading_zeros() as u64) - (64 - 8 * s),
         Opk::TwoComp(s) => 0u64.wrapping_sub(x) & mask(s),
         Opk::Cmp(o, s) => {
             let (p, q) = (x & mask(s), y & mask(s));
@@ -387,6 +388,10 @@ impl<X: Clone + Ord + std::fmt::Debug> M<'_, X> {
                 let ok = self.e(e) != 0;
                 self.trace.push(Ev::Check(why.to_string(), ok))
             }
+            S::In(e, _, ws) => {
+                let ok = ws.contains(&self.e(e));
+                self.trace.push(Ev::Check("the call goes to a table target".into(), ok))
+            }
             S::NonZero(e, z) => {
                 let ok = self.e(e) & mask(*z) != 0;
                 self.trace.push(Ev::Check(format!("nonzero {z}"), ok))
@@ -470,6 +475,10 @@ impl<X: Clone + Ord + std::fmt::Debug> M<'_, X> {
                     self.trace.push(Ev::Ret(outs));
                     return Run { trace: self.trace, cut: false, seen };
                 }
+                T::Stop => {
+                    self.trace.push(Ev::Ret(vec![("stop".into(), 0)]));
+                    return Run { trace: self.trace, cut: false, seen };
+                }
             };
         }
     }
@@ -502,7 +511,7 @@ pub fn consts<X>(f: &Func<X>, cmp: bool) -> Vec<u64> {
     for b in &f.blocks {
         for s in &b.stmts {
             match s {
-                S::Set(_, e) | S::Assert(e, _) | S::NonZero(e, _) => walk(e, &mut out),
+                S::Set(_, e) | S::Assert(e, _) | S::In(e, ..) | S::NonZero(e, _) => walk(e, &mut out),
                 S::Load { ea, .. } | S::Zero { ea, .. } => walk(ea, &mut out),
                 S::Store { ea, v, .. } => {
                     walk(ea, &mut out);
@@ -589,7 +598,7 @@ mod tests {
             for o in ["<<", ">>"] {
                 ks.push(Opk::Shift(o, s));
             }
-            ks.extend([Opk::Trunc(s), Opk::Div(s), Opk::Negate(s), Opk::TwoComp(s), Opk::SLess(s), Opk::Carry(s), Opk::SRight(s)]);
+            ks.extend([Opk::Trunc(s), Opk::Div(s), Opk::Negate(s), Opk::LzCount(s), Opk::TwoComp(s), Opk::SLess(s), Opk::Carry(s), Opk::SRight(s)]);
             for &o in &sizes {
                 ks.extend([Opk::ZExt(s, o), Opk::SExt(s, o)]);
                 for c in 0..s {

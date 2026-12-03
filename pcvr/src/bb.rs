@@ -50,6 +50,9 @@ pub enum S<X> {
     FrameGuard { pc: u64, n: u64, kk: i64, own: X },
     /// an obligation: the value is nonzero
     Assert(E<X>, &'static str),
+    /// an obligation: the value is one of the words, stated by the named predicate (hidden outside
+    /// this check, so that other conditions see an atom, not a disjunction)
+    In(E<X>, String, Vec<u64>),
     NonZero(E<X>, u64),
     /// outs := Callee(h1, ret, params..., own, mem) (outs: the callee's outputs, then own, mem)
     Call { name: String, ret: X, params: Vec<X>, outs: Vec<X> },
@@ -71,6 +74,8 @@ pub enum T<X> {
     If(E<X>, usize, usize),
     /// return: the outputs' values (written registers, then own, mem)
     Ret(Vec<(V, X)>),
+    /// the panic (`stops`): the path ends with no obligation (SPEC §1)
+    Stop,
 }
 
 #[derive(Clone, Debug)]
@@ -93,7 +98,7 @@ impl<X> T<X> {
         match self {
             T::Goto(b) => vec![*b],
             T::If(_, a, b) => vec![*a, *b],
-            T::Ret(_) => vec![],
+            T::Ret(_) | T::Stop => vec![],
         }
     }
 }
@@ -247,6 +252,7 @@ impl Fl<'_> {
                     o.extend([V::Own, V::Mem]);
                     push(self, S::Call { name: name.clone(), ret: V::Reg("LR".into()), params: params.into_iter().map(V::Reg).chain([V::Own, V::Mem]).collect(), outs: o });
                 }
+                IStmt::Member(e, p, ws) => push(self, S::In(conv(e), p.clone(), ws.clone())),
                 IStmt::Noop(i) => push(self, S::Noop(*i)),
                 IStmt::Unmodelled(i) => push(self, S::Unmodelled(*i)),
                 IStmt::If(c, x, y) => {
@@ -280,6 +286,9 @@ impl Fl<'_> {
                             self.blocks[b].stmts.push(S::Assert(eq(conv(e), k(*rt)), "the inlined code returns to its call site"));
                             self.end_insn(b, pc);
                             self.blocks[b].term = T::Goto(self.target(*rt)?);
+                        }
+                        Target::Stop => {
+                            self.blocks[b].term = T::Stop;
                         }
                         Target::Exit => {
                             // rfid: no environment step after the exit

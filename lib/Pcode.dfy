@@ -27,6 +27,18 @@ function Or(sz: nat, a: bv64, b: bv64): bv64 requires 1 <= sz <= 8 { (a | b) & M
 function Xor(sz: nat, a: bv64, b: bv64): bv64 requires 1 <= sz <= 8 { (a ^ b) & Mask(sz) }
 function Negate(sz: nat, a: bv64): bv64 requires 1 <= sz <= 8 { (!a) & Mask(sz) }
 function TwoComp(sz: nat, a: bv64): bv64 requires 1 <= sz <= 8 { (0 - a) & Mask(sz) }
+// LZCOUNT: the leading zero bits of a, an input of sz bytes; by binary search (no recursion, so Z3
+// sees bit-vector terms only). tests/PcodeTest.dfy checks examples.
+function ClzStep(k: bv64, n: bv64, x: bv64): (bv64, bv64) requires 1 <= k <= 32 {
+  if x >> (64 - k) == 0 then (n + k, x << k) else (n, x)
+}
+function Clz64(x: bv64): bv64 {
+  if x == 0 then 64 else
+  var a := ClzStep(32, 0, x); var b := ClzStep(16, a.0, a.1); var c := ClzStep(8, b.0, b.1);
+  var d := ClzStep(4, c.0, c.1); var e := ClzStep(2, d.0, d.1); var f := ClzStep(1, e.0, e.1);
+  f.0
+}
+function LzCount(sz: nat, a: bv64): bv64 requires 1 <= sz <= 8 { Clz64(a & Mask(sz)) - (64 - 8 * sz) as bv64 }
 
 // comparisons: operands of size sz (the second truncated/extended to sz as in Lean)
 function Equal(sz: nat, a: bv64, b: bv64): bv64 requires 1 <= sz <= 8 { B(a & Mask(sz) == b & Mask(sz)) }

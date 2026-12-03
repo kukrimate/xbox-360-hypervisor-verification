@@ -6,14 +6,12 @@
 routine H5d @ 0x6dd8
   range 0x6dd8 0x6e60
   calls Lock Release
-  modifies r3 r4 r10 r11 r12 crall LR r2Save
-  requires r1 == h1 + 0x1ef8 && r2 == 0x2_0000_0000 && LR == 0xb5c && own == 0
-  requires BootFacts(mem)
+  implements Handler
   saves    r1 r30 r31
-  frame    0x70     # stores to [r1 - 0x70, r1) allowed (its stack frame); the memory hole
-hint 0x6e3c BootKept(h1, RealAddr(r1_0 - 0x70), 0x70, mem_0, mem);
-  reveal   RealAddr, LockWord, LockBit, BootFacts, ValidH1, StackR, InR
-hint 0x6e40 ProtFlagStore(h1, 0x6e40, own, RealAddr(r1_0 - 0x70), 0x70, RealAddr(r10 + 0x678));
+  frame    0x70     # its stack frame [r1 - 0x70, r1): the lifted slots
+hint 0x6e3c BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem);
+  reveal   RealAddr, LockWord, LockBit, BootFacts, ValidH1, StackR, InR, ExitOK
+hint 0x6e40 ProtFlagStore(h1, 0x6e40, own, RealAddr(h1 + 0x200), 0x1cf8, RealAddr(r10 + 0x678));
 loop 0x6e20   # not a loop: the join after the flag update; checked here, assumed after
   invariant r1 == r1_0 - 0x70 && r2 == r2_0 && LR == LR_0 && r12 == LR_0
   invariant sl_m8 == LR_0 && sl_m18 == r30_0 && sl_m10 == r31_0

@@ -203,8 +203,12 @@ impl L<'_> {
                     self.emit(j as usize, &written, succ, dynamic)?
                 } else {
                     let tea = self.branch_ea(t)?;
-                    succ.insert(tea);
-                    vec![Stmt::Jump(Target::Ea(tea))]
+                    if self.r.stops.iter().any(|&s| ea_of(s) == tea) {
+                        vec![Stmt::Jump(Target::Stop)]
+                    } else {
+                        succ.insert(tea);
+                        vec![Stmt::Jump(Target::Ea(tea))]
+                    }
                 };
                 if opc == "BRANCH" {
                     out.extend(taken);
@@ -328,6 +332,7 @@ impl L<'_> {
                     "INT_SEXT" => Some(Opk::SExt(sa, osz)),
                     "INT_2COMP" => Some(Opk::TwoComp(osz)),
                     "INT_NEGATE" => Some(Opk::Negate(osz)),
+                    "LZCOUNT" => Some(Opk::LzCount(sa)),
                     "BOOL_NEGATE" => Some(Opk::BoolNegate),
                     _ => None,
                 };
@@ -375,7 +380,17 @@ impl L<'_> {
         let pc = self.pc;
         let t = &ins[0];
         if t.sp != Sp::Ram {
-            return Err(format!("{pc:#x}: indirect call"));
+            // a table call: the target is one of the table's words, called by the contract
+            let tc = self.r.table_calls.get(&self.off).ok_or(format!("{pc:#x}: indirect call (add `calls table`)"))?;
+            if self.link.is_none() {
+                return Err(format!("{pc:#x}: a table call must link (blrl, bctrl)"));
+            }
+            succ.insert(fall);
+            return Ok(vec![
+                Stmt::Member(self.rd(t)?, format!("{}_T{:x}In", self.r.name, self.off), tc.words.clone()),
+                Stmt::Call(tc.contract.clone()),
+                Stmt::Jump(Target::AfterCall(fall)),
+            ]);
         }
         let tea = if self.absb { t.off } else { (pc & !0xffff_ffff) | t.off };
         if self.r.inl.iter().any(|r| ea_of(r.0) == tea) {
@@ -383,7 +398,12 @@ impl L<'_> {
             succ.insert(tea);
             return Ok(vec![Stmt::Jump(Target::Ea(tea))]);
         }
-        let callee = self.contracts.values().find(|c| c.entry == tea);
+        if self.r.stops.iter().any(|&s| ea_of(s) == tea) {
+            // a call to the panic (`stops`): it does not return (SPEC §1)
+            return Ok(vec![Stmt::Jump(Target::Stop)]);
+        }
+        // the contract this routine calls at that entry (several may share it, e.g. a handler and a helper)
+        let callee = self.contracts.values().find(|c| c.entry == tea && self.r.calls.contains(&c.name));
         match callee {
             Some(c) if self.r.calls.contains(&c.name) => {
                 succ.insert(fall);

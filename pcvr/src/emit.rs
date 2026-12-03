@@ -66,6 +66,7 @@ impl R<'_> {
                     Opk::Bin(o, s) => ops::bin(o, s, &a[0], &a[1]),
                     Opk::Div(s) => ops::div(s, &a[0], &a[1]),
                     Opk::Negate(s) => ops::negate(s, &a[0]),
+                    Opk::LzCount(s) => format!("LzCount({s}, {})", a[0]),
                     Opk::TwoComp(s) => ops::twocomp(s, &a[0]),
                     Opk::Cmp(o, s) => ops::cmp(o, s, &a[0], &a[1]),
                     Opk::SLess(s) => ops::sless(s, &a[0], &a[1]),
@@ -180,7 +181,11 @@ impl W<'_> {
                 let l = vec![
                     "{".to_string(),
                     format!("  var line := RealAddr({} & !127);", e(self, ea)),
-                    format!("  assert StoreOK(h1, 0x{pc:x}, {own}, {hl}, {hn}, line, 128) by {{ reveal StoreOK(); }}  // Guar"),
+                    match &self.writes {
+                        // the line lies in the argument range [d, d + n)
+                        Some((d, wn)) => format!("  RangeStore(h1, {d}, {wn}, {} & !127, 128, 0x{pc:x}, {own});  // Guar", e(self, ea)),
+                        None => format!("  assert StoreOK(h1, 0x{pc:x}, {own}, {hl}, {hn}, line, 128) by {{ reveal StoreOK(); }}  // Guar"),
+                    },
                     if self.lifted { format!("  assert {nn}_Out(line, 128, r1_0);  // misses the frame") } else { String::new() },
                     if self.vector {
                         format!("  KeptVZero(h1, 0x{pc:x}, {own}, mem_0, {}, line, 128);", name(mem))
@@ -202,6 +207,10 @@ impl W<'_> {
             }
             S::Assert(c, why) => {
                 let l = format!("assert {};  // {why}", self.r.cond(c));
+                self.line(ind, l)
+            }
+            S::In(x, p, _) => {
+                let l = format!("assert {p}({}) by {{ reveal {p}; }}  // the call goes to a table target", self.r.e(x));
                 self.line(ind, l)
             }
             S::NonZero(x, z) => {
@@ -311,6 +320,10 @@ impl W<'_> {
                 self.line(ind, format!("continue l{b};"))
             }
             Code::Break(b) => self.line(ind, format!("break b{b};")),
+            Code::Ret(b) if matches!(self.f.blocks[*b].term, T::Stop) => {
+                // the panic: out of scope (SPEC §1); the path never returns, so it owes nothing
+                self.line(ind, "while true decreases * {}  // stops: the panic (SPEC §1)".into());
+            }
             Code::Ret(b) => {
                 let T::Ret(xs) = &self.f.blocks[*b].term else { unreachable!() };
                 let d: Vec<String> = xs.iter().map(|(v, _)| match v {
@@ -350,7 +363,7 @@ fn uses(f: &Func<SV>) -> (BTreeMap<SV, usize>, BTreeSet<SV>) {
         }
         for s in &b.stmts {
             match s {
-                S::Set(_, e) | S::Assert(e, _) | S::NonZero(e, _) => in_e(e, &mut ex),
+                S::Set(_, e) | S::Assert(e, _) | S::In(e, ..) | S::NonZero(e, _) => in_e(e, &mut ex),
                 S::Load { ea, mem, .. } => {
                     in_e(ea, &mut ex);
                     other.insert(mem.clone());
@@ -379,7 +392,7 @@ fn uses(f: &Func<SV>) -> (BTreeMap<SV, usize>, BTreeSet<SV>) {
         match &b.term {
             T::If(c, ..) => in_e(c, &mut ex),
             T::Ret(xs) => other.extend(xs.iter().map(|x| x.1.clone())),
-            T::Goto(_) => {}
+            T::Goto(_) | T::Stop => {}
         }
     }
     (ex, other)
@@ -435,8 +448,17 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     if cfg.insns.keys().any(|pc| [0x1bc, 0x1e8].contains(pc)) {
         used.extend(["RESERVE".to_string(), "r3".to_string()]);
     }
-    if r.vector && (!r.calls.is_empty() || r.hole.is_some() || r.frame.is_some() || r.writes.is_some() || lifted) {
-        return Err(format!("{n}: a vector has no calls, hole, frame, writes or lifted slots"));
+    // a vector under EnvV keeps KeptV; one under this thread's rely (`rely thread`) has a hole and
+    // calls, and keeps memory as routines do (Kept, KeptEnv, KeptCall)
+    let vmem = r.vector && !r.rely_thread;
+    if r.rely_thread && !r.vector {
+        return Err(format!("{n}: `rely thread` is for vectors (routines always have it)"));
+    }
+    if vmem && (!r.calls.is_empty() || r.hole.is_some() || r.frame.is_some() || r.writes.is_some() || lifted) {
+        return Err(format!("{n}: a vector has no calls, hole, frame, writes or lifted slots (without `rely thread`)"));
+    }
+    if r.rely_thread && (r.frame.is_some() || r.writes.is_some() || lifted || r.hole.is_none()) {
+        return Err(format!("{n}: a vector with `rely thread` needs a hole and has no frame, writes or lifted slots"));
     }
     let canon: BTreeSet<&str> = p.canon.iter().map(|c| c.2.as_str()).collect();
     let mut spec_txt: Vec<&str> = r.requires.iter().chain(r.ensures.iter()).map(|s| s.as_str()).collect();
@@ -450,6 +472,22 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         used.extend(idents(t).into_iter().filter(|w| canon.contains(w.as_str())));
     }
     used.insert("LR".into());
+    // a routine that implements a contract: its parameters and outputs are the contract's
+    let mut used = used;
+    let mut written = written;
+    if let Some(cn) = &r.implements {
+        let c = contracts.get(cn).ok_or(format!("{n}: implements {cn}: no such contract (translate it first)"))?;
+        let extra: Vec<&String> = used.iter().filter(|x| !c.params.contains(x)).collect();
+        if !extra.is_empty() {
+            return Err(format!("{n}: reads registers outside {cn}'s `reads`: {extra:?}"));
+        }
+        let extra: Vec<&String> = written.iter().filter(|x| !c.outs.contains(x)).collect();
+        if !extra.is_empty() {
+            return Err(format!("{n}: writes registers outside {cn}'s `modifies`/`saves`: {extra:?}"));
+        }
+        used = c.params.iter().cloned().collect();
+        written = c.outs.iter().cloned().collect();
+    }
     let f: Vec<String> = used.into_iter().collect();
     let written: Vec<String> = written.into_iter().collect();
     let sizes: BTreeMap<String, u64> = p.canon.iter().map(|c| (c.2.clone(), c.1)).collect();
@@ -575,7 +613,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         let mut v = vec![];
         for (d, _) in &b.phis {
             match &d.0 {
-                V::Mem if r.vector => v.push(format!("MemPostV(mem_0, {})", name(d))),
+                V::Mem if vmem => v.push(format!("MemPostV(mem_0, {})", name(d))),
                 V::Mem => v.push(format!("MemPost(h1, {hl}, {hn}, mem_0, {})", name(d))),
                 V::Reg(rg) => {
                     if sizes[rg] < 8 {
@@ -597,7 +635,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     }
     // the postcondition: in the header, and asserted at each return in a VC of its own (Dafny checks
     // the ensures in the shared exit block, which Boogie puts in the split dominating every return)
-    let mut posts = vec![if r.vector { "MemPostV(mem_0, mem)".to_string() } else { format!("MemPost(h1, {hl}, {hn}, mem_0, mem)") }];
+    let mut posts = vec![if vmem { "MemPostV(mem_0, mem)".to_string() } else { format!("MemPost(h1, {hl}, {hn}, mem_0, mem)") }];
     for x in written.iter().filter(|x| sizes[x.as_str()] < 8) {
         posts.push(format!("{x} & !Mask({}) == 0", sizes[x.as_str()]));
     }
@@ -622,7 +660,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         frame: r.frame.clone().unwrap_or_default(),
         writes: r.writes.as_ref().map(|(d, x)| (at_entry(d), at_entry(x))),
         lifted,
-        vector: r.vector,
+        vector: vmem,
         contracts,
         invs,
         at_header: false,
@@ -644,34 +682,25 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         l.push(String::new());
     }
     let internal: BTreeSet<u64> = cfg.insns.keys().copied().collect();
-    let retp = if r.vector { "" } else { "ret: bv64, " };
-    l.push(format!(
-        "method {n}(h1: bv64, {retp}{}, own_0: bv16, mem_0: Mem)",
-        f.iter().map(|x| format!("{x}_0: bv64")).collect::<Vec<_>>().join(", ")
-    ));
-    l.push(format!("  returns ({}own: bv16, mem: Mem)", written.iter().map(|x| format!("{x}: bv64, ")).collect::<String>()));
-    l.push("  requires ValidH1(h1) && J(mem_0) && JR(mem_0)".into());
-    if r.vector {
-        // no locks held at the interrupt: StoreOK with no hole is then FreeStore (the vector's guarantee)
-        l.push("  requires own_0 == 0".into());
-    } else {
-        l.push(format!("  requires !({})", isin("ret", &internal)));
-        l.push("  requires LR_0 == ret".into());
+    // tables of table calls: their words as in hv.bin (A8, obligation 7), and the lemma that a word
+    // read from them is one of the words
+    let mut reqs: Vec<String> = r.requires.iter().map(|e| at_entry(e)).collect();
+    for t in &r.tables {
+        l.extend(data_table(t));
     }
-    for x in f.iter().filter(|x| sizes[x.as_str()] < 8) {
-        l.push(format!("  requires {x}_0 & !Mask({}) == 0", sizes[x.as_str()]));
+    for (pc, tc) in &r.table_calls {
+        l.extend(table_text(n, *pc, tc));
+        reqs.push(format!("{n}_T{pc:x}(mem_0)"));
     }
-    for e in &r.requires {
-        l.push(format!("  requires {}", at_entry(e)));
-    }
-    for p in &posts {
-        l.push(format!("  ensures {p}"));
-    }
-    l.push("  decreases *".into());
+    let own_internal = if r.implements.is_some() { None } else { Some(&internal) };
+    l.extend(header(n, false, r.vector, &f, &written, &sizes, own_internal, &reqs, &posts));
     l.push("{".into());
-    let mut rev: Vec<String> = vec![if r.vector { "MemPostV" } else { "MemPost" }.into(), "Mask".into()];  // Mask: the simplifier relies on the mask facts
+    let mut rev: Vec<String> = vec![if vmem { "MemPostV" } else { "MemPost" }.into(), "Mask".into()];  // Mask: the simplifier relies on the mask facts
     if lifted {
         rev.extend([format!("{n}_Out"), format!("{n}_Miss"), "Apart".into(), "Clear".into(), "FrameOK".into()]);
+        if r.implements.is_some() {
+            rev.push("FrameIn".into());
+        }
     }
     rev.extend(r.reveal.iter().cloned());
     l.push(format!("  hide *; reveal {};", rev.join(", ")));
@@ -701,14 +730,21 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
             l.push(format!("  var {};", chunk.iter().map(|x| format!("{x}: {t}")).collect::<Vec<_>>().join(", ")));
         }
     }
-    if r.vector {
+    if vmem {
         l.push("  KeptVRefl(mem_0);".into());
     } else {
         l.push(format!("  KeptRefl(h1, {hl}, {hn}, mem_0);"));
     }
+    if r.implements.is_some() && !r.vector {
+        // the contract's header cannot name our instructions: ret is not one of them
+        l.push(format!("  assert !({});  // returns leave the routine", isin("ret", &internal)));
+    }
     if lifted {
         let fx = format!("0x{frame_n:x}");
         l.push(format!("  assert FrameOK(h1, r1_0, {fx});  // the frame: on our stack (A16)"));
+        if r.implements.is_some() {
+            l.push(format!("  assert FrameIn(r1_0, {fx}, {hl}, {hn});  // the frame lies in the contract's hole (A16)"));
+        }
     }
     l.extend(body);
     l.push("}".into());
@@ -723,7 +759,12 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     };
     let widths = sizes.iter().map(|(r, &s)| (r.clone(), ops::mask(s))).collect();
     let stats = Stats { blocks: fo.blocks.len(), values: decl.len() + inl.len(), phis: fo.blocks.iter().map(|b| b.phis.len()).sum(), lint, stages, widths };
-    Ok((l.join("\n") + "\n", contract, stats))
+    let mut text = l.join("\n") + "\n";
+    if text.contains("LzCount(") {
+        // hidden by `hide *` like every function: its definition is needed where it is used
+        text = text.replacen("hide *; reveal ", "hide *; reveal LzCount, Clz64, ClzStep, ", 1);
+    }
+    Ok((text, contract, stats))
 }
 
 /// reverse-postorder renumbering for a routine in SSA (blocks may have been dropped)
@@ -784,4 +825,166 @@ fn renumber(f: &Func<SV>) -> Func<SV> {
     }
     let ea = f.ea.iter().filter_map(|(b, a)| new.get(b).map(|nb| (*nb, *a))).collect();
     Func { blocks, ea }
+}
+
+/// a routine's header: parameters (the registers' entry values), outputs, requires, ensures.
+/// Routines and contracts share it, so a routine that implements a contract has its header.
+#[allow(clippy::too_many_arguments)]
+fn header(n: &str, axiom: bool, vector: bool, f: &[String], written: &[String], sizes: &BTreeMap<String, u64>, internal: Option<&BTreeSet<u64>>, reqs: &[String], posts: &[String]) -> Vec<String> {
+    let mut l = vec![];
+    let retp = if vector { "" } else { "ret: bv64, " };
+    let ax = if axiom { "{:axiom} " } else { "" };
+    l.push(format!("method {ax}{n}(h1: bv64, {retp}{}, own_0: bv16, mem_0: Mem)", f.iter().map(|x| format!("{x}_0: bv64")).collect::<Vec<_>>().join(", ")));
+    l.push(format!("  returns ({}own: bv16, mem: Mem)", written.iter().map(|x| format!("{x}: bv64, ")).collect::<String>()));
+    l.push("  requires ValidH1(h1) && J(mem_0) && JR(mem_0)".into());
+    if vector {
+        // no locks held at the interrupt: StoreOK with no hole is then FreeStore (the vector's guarantee)
+        l.push("  requires own_0 == 0".into());
+    } else {
+        if let Some(i) = internal {
+            l.push(format!("  requires !({})", isin("ret", i)));
+        }
+        l.push("  requires LR_0 == ret".into());
+    }
+    for x in f.iter().filter(|x| sizes[x.as_str()] < 8) {
+        l.push(format!("  requires {x}_0 & !Mask({}) == 0", sizes[x.as_str()]));
+    }
+    for e in reqs {
+        l.push(format!("  requires {e}"));
+    }
+    for p in posts {
+        l.push(format!("  ensures {p}"));
+    }
+    l.push("  decreases *".into());
+    l
+}
+
+/// the table of a table call: `{n}_T{pc}(m)`, its words as loads from m, and the lemma that a word
+/// read from it, in memory that kept it (Kept), is one of them
+fn table_text(n: &str, pc: u64, tc: &crate::spec::TableCall) -> Vec<String> {
+    let ra = |i: u64| crate::ops::konst(((tc.base + 4 * i) & 0x3ff_ffff_ffff) | 0x100_0000_0000);
+    let mut l = vec![format!("// the table of the call at 0x{pc:x}: {} words at EA 0x{:x}, as in hv.bin (A8, obligation 7)", tc.count, tc.base)];
+    let conj: Vec<String> = (0..tc.count).map(|i| format!("Load(m, {}, 4) == 0x{:x}", ra(i), tc.words[i as usize])).collect();
+    l.push(format!("opaque ghost predicate {n}_T{pc:x}(m: Mem) {{"));
+    for c in conj.chunks(4) {
+        l.push(format!("  {} &&", c.join(" && ")));
+    }
+    l.push("  true".into());
+    l.push("}".into());
+    let mut ws: Vec<u64> = tc.words.clone();
+    ws.sort();
+    ws.dedup();
+    // the words as a predicate: hidden (`hide *`) except in this lemma and at the call's check, so
+    // that every other condition sees an atom, not a disjunction of 118 cases (which made unrelated
+    // store guards 5x as costly, doc/pcvr-design.md)
+    let disj = ws.iter().map(|w| format!("t == 0x{w:x}")).collect::<Vec<_>>().join(" || ");
+    l.push(format!("predicate {n}_T{pc:x}In(t: bv64) {{ {disj} }}"));
+    l.push(format!("lemma {{:isolate_assertions}} {n}_T{pc:x}At(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem, ea: bv64)"));
+    l.push(format!("  requires {n}_T{pc:x}(m0) && Kept(h1, lo, len, m0, m) && ea - 0x{:x} < 0x{:x} && ea & 3 == 0", tc.base, 4 * tc.count));
+    l.push(format!("  ensures {n}_T{pc:x}In(Load(m, RealAddr(ea), 4))"));
+    l.push("{".into());
+    l.push(format!("  reveal Kept(); reveal {n}_T{pc:x}();"));
+    let arms: Vec<String> = (0..tc.count).map(|i| format!("if ea == 0x{:x} {{}}", tc.base + 4 * i)).collect();
+    l.push(format!("  {} else {{}}", arms.join(" else ")));
+    l.push("}".into());
+    l.push(String::new());
+    l
+}
+
+/// a data table of the image (`table NAME BASE COUNT`): NAME(m), its words as loads from m, as in
+/// hv.bin (A8, obligation 7); and NAMEKept: memory that kept m0 (Kept) keeps them. That lemma is
+/// proven only if the words are Stable.
+fn data_table(t: &crate::spec::TableCall) -> Vec<String> {
+    let n = &t.contract;
+    let mut l = vec![format!("// the data table {n}: {} words at EA 0x{:x}, as in hv.bin (A8, obligation 7)", t.count, t.base)];
+    // as bytes, not words: Kept then keeps each conjunct by one instantiation. As 4-byte loads, each
+    // conjunct was a bit-vector term over four bytes, and the lemma cost grew quadratically (140
+    // words: over the 400M cap; as bytes: 4.9M). A caller's 4-byte load still folds to the word.
+    // Plain literals: `(c as bv64)` has a range check, nested under the && chain, which timed out
+    // the predicate's well-formedness check (a probe, doc/pcvr-design.md).
+    let conj: Vec<String> = (0..4 * t.count)
+        .map(|j| format!("Rd8(m, 0x{:x}) == 0x{:x}", ((t.base + j) & 0x3ff_ffff_ffff) | 0x100_0000_0000, (t.words[(j / 4) as usize] >> (8 * (3 - j % 4))) & 0xff))
+        .collect();
+    // opaque: as a plain predicate its bytes were assumed at every use of the lemma, where they
+    // matched the Rd8 triggers of every Env step (one VC: 305M; opaque: 31M, doc/pcvr-design.md)
+    l.push(format!("opaque ghost predicate {n}(m: Mem) {{"));
+    for c in conj.chunks(4) {
+        l.push(format!("  {} &&", c.join(" && ")));
+    }
+    l.push("  true".into());
+    l.push("}".into());
+    l.push(format!("lemma {n}Kept(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem)"));
+    l.push(format!("  requires Kept(h1, lo, len, m0, m) && {n}(m0) ensures {n}(m)"));
+    l.push(format!("{{ reveal Kept(); reveal {n}(); }}"));
+    l.push(String::new());
+    l
+}
+
+/// the Dafny text of a contract (`contract NAME`): a method without body, `{:axiom}`; and its
+/// Contract for callers. Its header is built as an implementing routine's (`header`).
+pub fn gen_contract(p: &Program, r: &Routine) -> Res<(String, Contract)> {
+    let n = &r.name;
+    let canon: BTreeSet<&str> = p.canon.iter().map(|c| c.2.as_str()).collect();
+    let sizes: BTreeMap<String, u64> = p.canon.iter().map(|c| (c.2.clone(), c.1)).collect();
+    let mut f: BTreeSet<String> = BTreeSet::new();
+    for x in &r.reads {
+        if !canon.contains(x.as_str()) {
+            return Err(format!("{n}: reads: {x} is not a register"));
+        }
+        f.insert(x.clone());
+    }
+    let mut txt: Vec<&str> = r.requires.iter().chain(r.ensures.iter()).chain(r.ghost.iter()).map(|s| s.as_str()).collect();
+    if let Some((a, b)) = &r.hole {
+        txt.extend([a.as_str(), b.as_str()]);
+    }
+    for t in &txt {
+        f.extend(idents(t).into_iter().filter(|w| canon.contains(w.as_str())));
+    }
+    f.insert("LR".into());
+    let mut written: BTreeSet<String> = BTreeSet::new();
+    let mut modmask: BTreeMap<String, u64> = BTreeMap::new();
+    for (m, is_mod) in r.modifies.iter().map(|m| (m, true)).chain(r.saves.iter().map(|m| (m, false))) {
+        let &(o_, s_) = p.regs.get(m).ok_or(format!("{n}: unknown register {m}"))?;
+        let (cn, co, cs) = creg(p, o_, s_)?;
+        if is_mod {
+            *modmask.entry(cn.clone()).or_default() |= ops::mask(s_) << (8 * (co + cs - o_ - s_));
+        }
+        written.insert(cn);
+    }
+    // as a routine's: its parameters include what it writes (a partial write reads the register)
+    f.extend(written.iter().cloned());
+    let f: Vec<String> = f.into_iter().collect();
+    let written: Vec<String> = written.into_iter().collect();
+    let fset: BTreeSet<&str> = f.iter().map(|s| s.as_str()).collect();
+    let wset: BTreeSet<&str> = written.iter().map(|s| s.as_str()).collect();
+    let at_entry = |e: &str| subst(e, |w| if fset.contains(w) || w == "own" || w == "mem" { Some(format!("{w}_0")) } else { None });
+    let at_exit = |e: &str| subst(e, |w| if fset.contains(w) && !wset.contains(w) { Some(format!("{w}_0")) } else { None });
+    let hole = r.hole.clone().ok_or(format!("{n}: a contract needs a hole"))?;
+    let (hl, hn) = (at_entry(&hole.0), at_entry(&hole.1));
+    let mut posts = vec![format!("MemPost(h1, {hl}, {hn}, mem_0, mem)")];
+    for x in written.iter().filter(|x| sizes[x.as_str()] < 8) {
+        posts.push(format!("{x} & !Mask({}) == 0", sizes[x.as_str()]));
+    }
+    for x in &written {
+        let full = ops::mask(sizes[x.as_str()]);
+        let mm = modmask.get(x).copied().unwrap_or(0);
+        if mm == 0 {
+            posts.push(format!("{x} == {x}_0"));
+        } else if mm != full {
+            posts.push(format!("({x} ^ {x}_0) & 0x{:x} == 0", full & !mm));
+        }
+    }
+    posts.push(at_exit(r.ghost.as_deref().unwrap_or("own == own_0")));
+    for e in &r.ensures {
+        posts.push(at_exit(e));
+    }
+    let reqs: Vec<String> = r.requires.iter().map(|e| at_entry(e)).collect();
+    let mut l = vec![format!("// Generated by pcvr from {} -- do not edit.", r.file), format!("// The call contract {n}: assumed here, verified by each routine that implements it."), String::new()];
+    for t in &r.tables {
+        l.extend(data_table(t));
+    }
+    l.extend(header(n, true, false, &f, &written, &sizes, None, &reqs, &posts));
+    let mentions_mem = txt.iter().any(|e| idents(e).iter().any(|w| w == "mem"));
+    let c = Contract { name: n.clone(), entry: 0, params: f, outs: written, hole, mentions_mem };
+    Ok((l.join("\n") + "\n", c))
 }

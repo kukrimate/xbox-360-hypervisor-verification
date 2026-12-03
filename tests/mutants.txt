@@ -122,3 +122,68 @@ spec: refill.pcvs
 old: routine Refill @ 0x300
 new: routine Refill @ 0x300\n  check 0xbf4 false\n  check 0x106c false\n  check 0x11f0 false\n  check 0x16b8 false
 expect: 0xbf4~check, 0x106c~check, 0x11f0~check, 0x16b8~check
+--
+name: table call: without the table lemma at the load, the call's target is unknown
+spec: syscall.pcvs
+old: hint 0xb30 Syscall_Tb58At(h1, RealAddr(h1 + 0x200), 0x1d00, mem_0, mem, r1 + r4);\n
+new:
+expect: 0xb58~the call goes to a table target
+--
+name: table call: a table one word short (the code allows syscall 0x77)
+spec: syscall.pcvs
+old: calls table 0xb58 Handler 0x2_0001_5fd0 0x78
+new: calls table 0xb58 Handler 0x2_0001_5fd0 0x77
+expect: 0xb30~Syscall_Tb58At
+--
+name: store guard (vector with rely thread): a hole without the dispatcher's push at h1 + 0x1ef8
+spec: syscall.pcvs
+old: hole RealAddr(h1 + 0x200), 0x1d00
+new: hole RealAddr(h1 + 0x200), 0x1cf8
+expect: 0xb4c~StoreOK
+--
+name: handler contract: a handler that clobbers a register the contract keeps (GetVersion writes r3)
+spec: handler.pcvs
+upto: getversion
+old: modifies r0 r2 r3 r4
+new: modifies r0 r2 r4
+old: saves    r1 r13 LR
+new: saves    r1 r3 r13 LR
+expect: 0x1cd8~postcondition
+--
+name: handler contract: without ExitOK, the dispatcher's exit after the call (0xb98) fails G1
+spec: handler.pcvs
+upto: syscall
+old: ensures  own == 0 && ExitOK(SRR0_0, SRR1_0, SRR0, SRR1)
+new: ensures  own == 0
+expect: 0xb98~ExitOK
+--
+name: handler contract: a handler may change LR, so the call need not return to 0xb5c
+spec: handler.pcvs
+upto: syscall
+old: saves    r1 r13 LR
+new: saves    r1 r13\n  modifies LR
+expect: 0xb58~the call returns after the bl
+--
+name: vacuity: the dispatcher's five exits are reachable
+spec: syscall.pcvs
+old: routine Syscall @ 0xc00
+new: routine Syscall @ 0xc00\n  check 0xa0c false\n  check 0xa58 false\n  check 0xb00 false\n  check 0xb98 false\n  check 0xbf4 false
+expect: 0xa0c~check, 0xa58~check, 0xb00~check, 0xb98~check, 0xbf4~check
+--
+name: far stub: a far call said to reach another function than the far table's word
+spec: farstubs.pcvs
+old: jumps 0x7d4 0x29c60
+new: jumps 0x7d4 0x2bb8
+expect: 0x7d4~the computed jump goes to a table target
+--
+name: vacuity: the SoC write handler 0x09 returns
+spec: handlers.pcvs
+old: routine H09 @ 0x26c8
+new: routine H09 @ 0x26c8\n  check 0x27ec false
+expect: 0x27ec~check
+--
+name: vacuity: the far handler of 0x10 returns (through 0x2bb8)
+spec: farstubs.pcvs
+old: routine H10 @ 0xb318
+new: routine H10 @ 0xb318\n  check 0x2bbc false
+expect: 0x2bbc~check
