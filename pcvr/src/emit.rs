@@ -949,11 +949,11 @@ fn renumber(f: &Func<SV>) -> Func<SV> {
     Func { blocks, ea }
 }
 
-/// whether a contract's expression reads memory other than through one of its `table` predicates:
-/// those read only stable cells (their Kept lemma needs that), which lifted stack slots never are,
-/// so `T(mem)` means the same with lifted slots (A13 forbids the rest)
+/// whether a contract's expression reads memory other than through one of its `table` predicates
+/// or `BootFacts`: those read only stable or boot cells (their Kept lemmas need that), which lifted
+/// stack slots never are, so `T(mem)` means the same with lifted slots (A13 forbids the rest)
 fn mentions_mem(e: &str, tables: &[crate::spec::TableCall]) -> bool {
-    let mut e = e.to_string();
+    let mut e = e.replace("BootFacts(mem)", "");
     for t in tables {
         e = e.replace(&format!("{}(mem)", t.contract), "");
     }

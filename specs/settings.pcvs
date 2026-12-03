@@ -1,0 +1,135 @@
+# The security settings S = B + 0xf800 (0x400 bytes; pointer at r2 + 0x1_6628, a boot fact) and
+# their mirror in the status page P (FINDINGS D5, D15, D17; SPEC §5.5). S is written by its
+# handlers with no lock: each handler spec is expected to FAIL exactly at its stores into S
+# (tests/expected.txt), as the rule stays (user, 2026-12-03). Everything else must verify.
+
+# 0x23500: compares r5 bytes (r5's low word, 0 allowed) at r3 and r4 in constant time: r3 = the
+# OR of the bytewise XORs, 0 iff equal. A leaf: loads only. (CmpCt assumes the same code through
+# its stub 0xb480; 0x2e220 calls it directly.)
+routine Cmp @ 0x23500
+  range 0x23500 0x23534
+  modifies r3 r4 r5 r6 r7 CTR crall
+loop 0x2351c
+  invariant true
+
+# 0xb138 (far stub, K = 0x44) -> far 0x2e4c0, the settings mirror. Under the lock 0x62c4: a status
+# word to P + 0x614 (from P + 0x602 and the flag 0x4 at EA 0x30), S's detected (+0x28) and
+# activated (+0x30) to P + 0x638 and P + 0x640, its stat counters (+0x38, 0x80 bytes, memcpy A11)
+# to P + 0x700, and (0x2e220, inlined) a key-vault status halfword to P + 0x604, after comparing
+# 0x1c bytes of the vault at B + 0xc92 with the image's at r2 + 0x1_1d3c (Cmp; the panic 0x218 on
+# a bad magic at B + 0xc82). The cells of P are owned by 0x62c4 (OwnedCell, tests/pcensus.py),
+# except P + 0x604, which 0x30 also writes without the lock: expected to FAIL at 0x2e2e0 only
+# (FINDINGS D17).
+routine Mirror @ 0xb138
+  range 0xb138 0xb13c
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x2e4c0 0x2e578
+  inline 0x2e220 0x2e2f4 0x2e55c
+  jumps 0x7d4 0x2e4c0
+  calls Lock Release Memcpy Cmp
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca r2Save
+  saves    r1 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x300 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_62c4)) == 0
+  table    FarPtr 0x80 1
+  table    FarTab 0xae80 0x8c
+  requires BootFacts(mem) && FarPtr(mem) && FarTab(mem)
+  frame    0xd0     # its frame and the inlined 0x2e220's (0x70 + 0x60)
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x77c { FarPtrKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaec4), 4) == 0x2e4c0; }
+  hint 0x2e4e4 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e4f4 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e528 { MirrorStore(h1, 0x4_0002e528, own, RealAddr(r1_0 - 0xd0), 0xd0, RealAddr(r10 + 0x614), 4); }
+  hint 0x2e53c { MirrorStore(h1, 0x4_0002e53c, own, RealAddr(r1_0 - 0xd0), 0xd0, RealAddr(r10 + 0x638), 8); }
+  hint 0x2e530 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e540 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e548 { MirrorStore(h1, 0x4_0002e548, own, RealAddr(r1_0 - 0xd0), 0xd0, RealAddr(r10 + 0x640), 8); }
+  hint 0x2e54c { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e244 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e2dc { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e554 { assert r3 == 0x64_01f1_8700; MirrorRange(own); }
+
+# 0xb0b8 (far stub, K = 4) -> far 0x27f08: reads the DVD table versions (+0x156 of the two DVD
+# state blocks at r2 + 0x1_6af8 and 0x1_6ae8, 0xffff if none) and S's (+0x1c, +0x1e if S is
+# valid, +0x18), all without a lock, then stores the four halfwords to P + 0x648 under 0x62c4.
+routine DvdVer @ 0xb0b8
+  range 0xb0b8 0xb0bc
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x27f08 0x27fc0
+  jumps 0x7d4 0x27f08
+  calls Lock Release
+  modifies r3 r4 r9 r10 r11 r12 CTR crall r2Save
+  saves    r1 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x300 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_62c4)) == 0
+  table    FarPtr 0x80 1
+  table    FarTab 0xae80 0x8c
+  requires BootFacts(mem) && FarPtr(mem) && FarTab(mem)
+  frame    0x70
+  buffer   -0x20 8  # the four halfwords, stored one by one and copied to P as one doubleword
+  havoc    0x27f34 0x27f50  # the DVD tables' versions, through pointers set at run time
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x77c { FarPtrKept(h1, RealAddr(r1_0 - 0x70), 0x70, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(r1_0 - 0x70), 0x70, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xae84), 4) == 0x27f08; }
+  hint 0x27f5c { BootKept(h1, RealAddr(r1_0 - 0x70), 0x70, mem_0, mem); reveal BootFacts(); }
+  hint 0x27fa4 { BootKept(h1, RealAddr(r1_0 - 0x70), 0x70, mem_0, mem); reveal BootFacts(); }
+  hint 0x27fa8 { MirrorStore(h1, 0x4_00027fa8, own, RealAddr(r1_0 - 0x70), 0x70, RealAddr(r11 + 0x648), 8); }
+
+# 0x54 (0x68d8): unless the flag 0x8000 is set and 0x4 clear (EA 0x30), zeroes S (memset, 0x400
+# bytes), sets S + 0x18 (valid) and S + 0x19 (the update sequence, r2 + 0x1_6620), then mirrors S
+# into P (Mirror, DvdVer). Expected to FAIL at the memset 0x6924 and the stores 0x6930, 0x6940
+# (S unlocked: FINDINGS D5, D15).
+routine H54 @ 0x68d8
+  range 0x68d8 0x6960
+  implements Handler
+  calls Memset Mirror DvdVer
+  stops 0x218
+  frame 0x60
+  hint 0x6944 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x6948 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x6920 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x6928 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x6938 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit
+
+# 0x57 (0x6bb0): if S is valid and r3 < 0x40 (and not: the bit 1 of r2 + 0x1_6a94 and the flag
+# 0x8000), sets bit r3 of S + 0x28 (detected) and mirrors S (Mirror). Expected to FAIL at the
+# store 0x6c28 (S unlocked: FINDINGS D5, D15).
+routine H57 @ 0x6bb0
+  range 0x6bb0 0x6c40
+  implements Handler
+  calls Mirror
+  stops 0x218
+  frame 0x60
+  hint 0x6c2c { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x6bc0 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit
+
+# 0x59 (0x6c98): if S is valid (and not: the bit 1 of r2 + 0x1_6a94 and the flag 0x8000), stores
+# r3 to S + 0x30 (activated) and mirrors S (Mirror). Expected to FAIL at the store 0x6ce8 (S
+# unlocked: FINDINGS D5, D15).
+routine H59 @ 0x6c98
+  range 0x6c98 0x6d00
+  implements Handler
+  calls Mirror
+  stops 0x218
+  frame 0x60
+  hint 0x6cec { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x6ca8 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit
+
+# 0x5b (0x6d58): if S is valid and r3 < 5, increments the stat counter S + 0x38 + 4·r3 and mirrors
+# S (Mirror). Expected to FAIL at the store 0x6dac (S unlocked: FINDINGS D5, D15).
+routine H5b @ 0x6d58
+  range 0x6d58 0x6dc4
+  implements Handler
+  calls Mirror
+  stops 0x218
+  frame 0x60
+  hint 0x6db0 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x6d68 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit

@@ -1,3 +1,10 @@
 # Expected verification failures of the spec corpus, one per line: ROUTINE PC REASON.
 # Every other check of every routine must verify.
 H5d 0x6e1c FINDINGS D5: the protected word is written before the lock is taken
+H54 0x6924 FINDINGS D5, D15: memset of the security settings S, which no lock protects
+H54 0x6930 FINDINGS D5, D15: S + 0x18 (valid) written with no lock
+H54 0x6940 FINDINGS D5, D15: S + 0x19 (update sequence) written with no lock
+H57 0x6c28 FINDINGS D5, D15: S + 0x28 (detected) read-modify-written with no lock
+H59 0x6ce8 FINDINGS D5, D15: S + 0x30 (activated) written with no lock
+H5b 0x6dac FINDINGS D5, D15: a stat counter of S incremented with no lock
+Mirror 0x40002e2e0 FINDINGS D17: P + 0x604, written under 0x62c4 here and without it by 0x30

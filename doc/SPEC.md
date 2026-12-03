@@ -283,8 +283,9 @@ OPEN_M(0) = first(M 0); OPEN_M(i) = first(M i) ∨ (OPEN_M(i−1) ∧ ¬last(M(i
   routine may store to a `Boot` cell. The key area's pointers at r2 + 0x1_63c0 (= B, RA
   0x102_0001_63c0) and 0x1_6630 (= B + 0xfd80) are `Boot` cells too, since their first consumer,
   0x3c's key fetch (0x5438, 0x5498): their only stores are 0x3fc0 and 0x3fe8 in the one-time init
-  `0x3f88` (every `std` to the two offsets in the image). 0x1_6398 and 0x1_6628 are the same kind,
-  to be added with their first consumer.
+  `0x3f88` (every `std` to the two offsets in the image). So is 0x1_6628 (= B + 0xf800, the security
+  settings S; only store `0x3fd8`), since its first consumers 0x54-0x5b and `Mirror` (2026-12-03).
+  0x1_6398 is the same kind, to be added with its first consumer.
 
 ## 5. Obligations
 ### 5.1 Obligations
@@ -439,15 +440,23 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
 - FAILS: 0x5d (HvxSetProtectedFlag, `0x6dd8`), at the store `0x6e1c` only (FINDINGS.md D5, the
   protected word written before the lock is taken). The rest of the handler verifies, including the
   stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
-- ASSUMED (the dispatcher's result depends on them): the other 63 distinct targets of the table.
+- FAILS, only at their writes to the security settings S = B + 0xf800 (no lock: FINDINGS D5, D15;
+  `specs/settings.pcvs`): 0x54 (`0x68d8`: the memset `0x6924`, `0x6930`, `0x6940`), 0x57
+  (`0x6bb0`: `0x6c28`), 0x59 (`0x6c98`: `0x6ce8`), 0x5b (`0x6d58`: `0x6dac`). Everything else
+  verifies, including their callees: the settings mirror `Mirror` (stub `0xb138` → `0x2e4c0`, with
+  `0x2e220` inlined), which copies S into P under 0x62c4 and fails only at `0x2e2e0` (P + 0x604,
+  FINDINGS D17), `DvdVer` (stub `0xb0b8` → `0x27f08`, P + 0x648 under 0x62c4) and the compare
+  `Cmp` (`0x23500`). `Flags` (`0x3830`: the flag word at EA 0x30 and P + 0x610 under 0x665c)
+  verifies; its callers are still assumed.
+- ASSUMED (the dispatcher's result depends on them): the other 59 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
-  0x57, 0x59, 0x5b, 0x6b and others (stores into the key area at 0x76_01ee_0000 through the pointers
+  0x6b and others (stores into the key area at 0x76_01ee_0000 through the pointers
   boot writes at r2 + 0x1_63c0..0x1_6660, §5.5: the census finds most of it written with no lock, an
   open policy question; the key table is under 0x6668, and 0x6b needs crypto contracts and cannot be
   proven as is: its RSA output length comes from key[0], FINDINGS D12), and 0x4e (zeroes 0x4000
   bytes of it); the DVD family 0x2a-0x2e (a contract for the conditional acquire `0x25970`, and the
   crypto routines they call); the routine `0x3830` that several handlers call (writes through the
-  boot-fact pointer, RA 0x164_01f1_8610, under the lock `0x665c`, not listed either); 0x33 (passes
+  boot-fact pointer, RA 0x164_01f1_8610, under the lock `0x665c`: now verified as `Flags`); 0x33 (passes
   the key area to `0x4_0002_0060`); 0x13, 0x1c and 0x4b (write PTEs: J is checked at each such store
   since §10, but their values depend on the PTE they rewrite, so they need the paging lock's monitor
   invariants, §4.3-4.4, e.g. that every PTE in [D.lo, D.hi] has selector 0 or 3 before 0x13 sets its
@@ -562,7 +571,7 @@ instruction of the thread under analysis (the environment step `Env`, or `EnvV` 
 | zerochk(p, n) | loads ⊂ [p, p+n) |
 | memcmp(a, b, n) | loads ⊂ [a, a+n) ∪ [b, b+n) |
 | memset(p, v, n) | stores ⊂ [p, p+n) |
-| memcpy(d, s, n) (A11) | stores ⊂ [d, d+n), loads ⊂ [s, s+n) |
+| memcpy(d, s, n) (A11) | stores ⊂ [d, d+n), loads ⊂ [s, s+n); d free memory or owned cells (§5.5) |
 | linecopy(s, d, k) | stores ⊂ [d, d+128k), loads ⊂ [s, s+128k) |
 | cache flush(ea, len) | no data effect |
 | zerolines(p, k) `0x3c4` | stores ⊂ [p, p+128k) |
@@ -591,6 +600,8 @@ doc/pcvr-design.md §10), and D.lo/D.hi wait for the monitor invariants.
 |---|---|---|
 | 0x102_0001_6ba0-0x6e50 | 0x6e50 (0x2000) | user, 2026-11-30 (the DVD-authentication state) |
 | 0x164_01f1_8678-8680 | 0x62c4 (0x2) | user, 2026-11-30 |
+| 0x164_01f1_8614-8618, 0x164_01f1_8638-8650, 0x164_01f1_8700-8780 (P + 0x614, +0x638, +0x700) | 0x62c4 (0x2) | the P census (`tests/pcensus.py`: every store and memcpy/memset through a register loaded from the boot-fact pointer r2 + 0x1_62d0; then every store or copy in the image at those offsets from any base, 2026-12-03): written only by the settings mirror `0x2e4c0` and by `0x27f08` (+0x648), both under 0x62c4; P's initializer `0x2e120` (computes P itself; no caller, the boot path) writes other offsets. Not +0x604: also written without the lock (FINDINGS D17). Added 2026-12-03 for `Mirror`, `DvdVer`. |
+| 0x100_0000_0030-0034 (the flag word at EA 0x30), 0x164_01f1_8610-8614 (P + 0x610) | 0x665c (0x20) | EA 0x30's only store is `0x3860` in `0x3830`, under 0x665c; P + 0x610 is written by `0x3830` (`0x3878`, under 0x665c) and by `0x2e120` (boot only). Added 2026-12-03 for `Flags`. |
 | 0x176_01ee_fc00-0xfd40 (the key table, B + 0xfc00) | 0x6668 (0x40) | written by 0x6a (AES-CTR output) and 0x6b (`stb` at 0x30ce8), both under 0x6668; the census of every key-area pointer finds no other writer (below). Added 2026-12-03 for 0x6a. |
 | 0x102_0001_000c-0x0020 | 0x6e50 (0x2000) | the DVD state written with 0x1_6e10/0x1_6e14 (already cells of 0x6e50) by `0x25138` and `0x25a18`, under 0x6e50 (taken directly, or kept by the conditional acquire `0x25970`); the one unlocked writer `0x26828` has no caller (initialisation). Added 2026-12-03 for 0x2f. |
 | 0x102_0001_66b4, 0x102_0001_66ec (bytes) | 0x6920 (0x80) | D+0x34 of the two region descriptors (§4.3 calls them monitor invariants of the paging lock 0x6920; JD/JA do not constrain +0x34); the only writer, `0x2a0fc` (0x1b), holds 0x6920. Added 2026-12-03 for 0x1b. |
@@ -628,7 +639,9 @@ A callee given a range (`writes D, N`: memset) may store to free memory or to ce
 caller holds: its precondition is `RangeOK(h1, own, D, N)`, `RangeFree` or `RangeOwnedE` (D below
 2^40 and [RealAddr(D), + N) inside one interval of `OwnedRange`, the map's intervals). The lemma
 `RangeStoreOwned` proves each byte of such a range an `OwnedCell`, so `OwnedRange` can only be
-smaller than the map, never larger.
+smaller than the map, never larger. The assumed memcpy (A11) takes the same disjunction since
+2026-12-03 (`0x2e4c0` copies S's counters to P + 0x700 under 0x62c4): a free destination below
+2^40, or `RangeOwnedE`.
 - the key area at 0x76_01ee_0000 (RA 0x176_01ee_0000, 64 KB, returned by `0x270`): the pointers to
   it at r2 + 0x1_63c0 (+0), 0x1_6398 (+0x4000), 0x1_6628 (+0xf800), 0x1_6630 (+0xfd80) and 0x1_6660
   (+0xfc00, the key table) are written only by the one-time init `0x3100` (reached from the boot
@@ -646,8 +659,9 @@ smaller than the map, never larger.
     (0x38: memset/memcpy at 0x7ca0/0x7cb4; 0x33 and 0x30 under 0x6a90/0x6a98), [B+0x4000,
     B+0x8000) (0x4e, 0x4f, 0x51), [B+0xf800, B+0xfc00), the security settings of FINDINGS D5 (0x54-0x57,
     0x59, 0x5b; 0x30 under 0x6a98)
-    and [B+0xfd80, B+0xfe00) (0x38). No lock covers them, so none are owned cells, and the
-    handlers writing them stay assumed: under the lock discipline (§5.1, 4) each such range is a
-    finding unless it goes on the lockless allow-list, which is the user's decision (open).
+    and [B+0xfd80, B+0xfe00) (0x38). No lock covers them, so none are owned cells. Decided
+    *(user, 2026-12-03)*: no lockless allow-list; a handler writing them gets a spec that fails
+    exactly at those writes, listed in `tests/expected.txt` with its finding (FINDINGS D5,
+    D13-D16), as 0x5d's does. Done for 0x54, 0x57, 0x59, 0x5b (§5.4).
   Every write is bounded by a constant (slot tables at r2 + 0x1_0e48/0x0ec0 and 0x1_0fa4/0x0fc0,
   index checks); none is unbounded.

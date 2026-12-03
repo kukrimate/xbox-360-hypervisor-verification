@@ -7,12 +7,13 @@
 # r4 + r5 - r9 compared by cmplw, or r3 + r5 into r12, which is never read. Its first
 # instruction saves d at r1 - 8 (the caller's red zone), reloaded before each blr. Stores only in
 # [d, d + n) and that doubleword (SPEC §5.3). Assumed for a destination of free memory outside the
-# HV (real address below 2^40: not this thread's stack), as the kernel's buffers are.
+# HV (real address below 2^40: not this thread's stack), as the kernel's buffers are, or an interval
+# of cells of a lock the caller holds (RangeOwnedE: 0x2e4c0's copy into P + 0x700, under 0x62c4).
 contract Memcpy @ 0xa880
   reads    r1 r3 r4 r5 LR
   modifies r0 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca
   saves    r1 r3 LR
-  requires RangeFree(h1, r3, r5 & 0xffff_ffff) && RealAddr(r3) + (r5 & 0xffff_ffff) <= 0x100_0000_0000
+  requires (RangeFree(h1, r3, r5 & 0xffff_ffff) && RealAddr(r3) + (r5 & 0xffff_ffff) <= 0x100_0000_0000) || RangeOwnedE(own, r3, r5 & 0xffff_ffff)
   requires r1 - h1 - 0x208 < 0x1cf8
   hole     RealAddr(r1 - 8), 8
 

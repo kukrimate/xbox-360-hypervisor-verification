@@ -75,3 +75,23 @@ routine Rmi @ 0x384
   range 0x384 0x3c0
   modifies r3 r4 LPCR crall
   ensures  (LPCR ^ LPCR_0) & !0x2 == 0
+
+# 0x3830 (flags): sets the bits r3 and clears the bits r4 of the word at EA 0x30, under the lock
+# 0x665c, and copies it to P + 0x610 (P the boot-fact pointer at r2 + 0x1_62d0, SPEC §4.8). Both
+# cells are owned by 0x665c (SPEC §5.5: their only run-time writer is this routine). Called by 25
+# sites, among them the syscall handlers 0x... (tests/corpus.py's list).
+routine Flags @ 0x3830
+  range 0x3830 0x3888
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x3838
+  calls Lock Release
+  modifies r3 r4 r10 r11 r12 crall r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x280 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_665c)) == 0
+  requires BootFacts(mem)
+  frame    0x70
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x3860 { FlagStore(h1, 0x3860, own, RealAddr(r1_0 - 0x70), 0x70, RealAddr(0x30)); }
+  hint 0x3868 { BootKept(h1, RealAddr(r1_0 - 0x70), 0x70, mem_0, mem); reveal BootFacts(); }
+  hint 0x3878 { FlagStore(h1, 0x3878, own, RealAddr(r1_0 - 0x70), 0x70, RealAddr(r11 + 0x610)); }

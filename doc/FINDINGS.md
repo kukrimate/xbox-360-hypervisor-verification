@@ -242,6 +242,20 @@ mixes known old words with new ones, so 4 unknown bytes per tear, recovered by b
 next write lands over a known value: an unlimited AES_K encryption oracle. Open: what K protects
 (0x3b10's derived keys, 0x41's copy at `0x5bdc`).
 
+## D17 (low): the status page P is written with and without its lock
+P = 0x64_01f1_8000 (pointer at r2 + 0x1_62d0, a boot fact). Its writers (tests/pcensus.py, checked
+by hand 2026-12-03): under 0x62c4 the settings mirror `0x2e4c0` (+0x614, +0x638, +0x640, +0x700
+.. +0x780, and +0x604 through `0x2e220`), `0x27f08` (+0x648), `0x2e580` (+0x602) and 0x5d (+0x678,
+D5); without it `0x2e2f8` (+0x600, +0x604 through `0x2e220`, +0x608, +0x60a, +0x618, +0x620, +0x630
+through `0x2e1d0`), `0x2e800` (+0x602), `0x9db0` (+0x600), and `0x3830` (+0x610, under 0x665c).
+`0x2e2f8` runs on every call of 0x30 (stub `0xb130` at `0x795c`, after the one-shot test at
+`0x76fc`), under 0x6a98 only; `0x2e800` is 0x38's sub-op 0x46 (stub `0xb140`). So +0x604 and +0x602
+each have a locked and an unlocked writer: a lost update of a status halfword (the vault check of
+`0x2e220`, the value `0x2e4c0` reads back at +0x602 for +0x614). Impact: what reads P is not yet
+established. The proof owns only the cells with no unlocked writer (+0x614, +0x638-0x650,
++0x700-0x780, +0x678 for 0x62c4; +0x610 for 0x665c); `Mirror`'s store to +0x604 is an expected
+failure.
+
 The key vault proper (B + 0x18 .. B + 0x4000, ids < 0x4a) is not affected in this way: every write
 there needs flag 0x4, set only by 0x35 after an RSA-checked reply to a per-boot challenge
 (reported by the analysis of 2026-12-03, not yet checked by me).

@@ -17,10 +17,11 @@ predicate Stable(a: bv64) {
 }
 // cells written only at boot (Spec.lean bootMem; SPEC §4.8, §5.5): the pointer at r2 + 0x1_62d0,
 // the key table's pointer at r2 + 0x1_6660 (written once by 0x309c8 on the boot path), and the
-// key area's pointers at r2 + 0x1_63c0 and 0x1_6630 (written once by 0x3f88 at 0x3fc0, 0x3fe8)
+// key area's pointers at r2 + 0x1_63c0, 0x1_6630 and 0x1_6628 (written once by 0x3f88 at 0x3fc0,
+// 0x3fe8, 0x3fd8)
 predicate Boot(a: bv64) {
   InR(a, 0x102_0001_62d0, 0x102_0001_62d8) || InR(a, 0x102_0001_6660, 0x102_0001_6668) ||
-  InR(a, 0x102_0001_63c0, 0x102_0001_63c8) || InR(a, 0x102_0001_6630, 0x102_0001_6638)
+  InR(a, 0x102_0001_63c0, 0x102_0001_63c8) || InR(a, 0x102_0001_6628, 0x102_0001_6638)
 }
 
 predicate ValidH1(h1: bv64) { h1 & !0xe000 == 0x6a_01f6_0000 }
@@ -61,6 +62,11 @@ function OwnNext(pc: bv64, reserve: bv64, r3: bv64, o: bv16): bv16 {
 predicate OwnedCell(o: bv16, a: bv64) {
   (o & 0x2000 != 0 && 0x102_0001_6ba0 <= a && a < 0x102_0001_6e50) ||
   (o & 0x2 != 0 && 0x164_01f1_8678 <= a && a < 0x164_01f1_8680) ||
+  // the settings mirror in the status page P (+0x614, +0x638-0x650, +0x700-0x780; P's pointer at
+  // r2 + 0x1_62d0 is a boot fact), written only under 0x62c4 by 0x2e4c0 and 0x27f08
+  // (tests/pcensus.py, SPEC §5.5); not +0x604, written also without it (FINDINGS D17)
+  (o & 0x2 != 0 && (InR(a, 0x164_01f1_8614, 0x164_01f1_8618) || InR(a, 0x164_01f1_8638, 0x164_01f1_8650) ||
+                    InR(a, 0x164_01f1_8700, 0x164_01f1_8780))) ||
   // the state bytes D+0x34 of the two region descriptors (r2 + 0x1_6680 + 0x38·i), under the
   // paging lock 0x6920 (SPEC §4.3; their only writer, 0x2a0fc, holds it: doc/SPEC.md §5.4)
   (o & 0x80 != 0 && (a == 0x102_0001_66b4 || a == 0x102_0001_66ec)) ||
@@ -68,6 +74,9 @@ predicate OwnedCell(o: bv16, a: bv64) {
   (o & 0x2000 != 0 && 0x102_0001_000c <= a && a < 0x102_0001_0020) ||
   // the key table [B + 0xfc00, B + 0xfd40), B = 0x76_01ee_0000, written only under 0x6668 (SPEC §5.5)
   (o & 0x40 != 0 && 0x176_01ee_fc00 <= a && a < 0x176_01ee_fd40) ||
+  // the flag word at EA 0x30 and its copy at P + 0x610 (P = 0x64_01f1_8000, the boot-fact pointer
+  // at r2 + 0x1_62d0): written at run time only by 0x3830, under 0x665c (SPEC §5.5)
+  (o & 0x20 != 0 && ((0x100_0000_0030 <= a && a < 0x100_0000_0034) || (0x164_01f1_8610 <= a && a < 0x164_01f1_8614))) ||
   // the A words of the two user contexts (r2 + 0x1_0338/0x1_0348, 8 bytes each, after the roots),
   // written only by 0x1f and 0x20 under 0x62c0 (SPEC §5.5)
   (o & 0x1 != 0 && (InR(a, 0x102_0001_0338, 0x102_0001_0340) || InR(a, 0x102_0001_0348, 0x102_0001_0350)))
@@ -78,6 +87,7 @@ predicate OwnedRange(o: bv16, lo: bv64, n: bv64) {
   (o & 0x2000 != 0 && 0x102_0001_6ba0 <= lo && lo <= 0x102_0001_6e50 && n <= 0x102_0001_6e50 - lo) ||
   (o & 0x2000 != 0 && 0x102_0001_000c <= lo && lo <= 0x102_0001_0020 && n <= 0x102_0001_0020 - lo) ||
   (o & 0x2 != 0 && 0x164_01f1_8678 <= lo && lo <= 0x164_01f1_8680 && n <= 0x164_01f1_8680 - lo) ||
+  (o & 0x2 != 0 && 0x164_01f1_8700 <= lo && lo <= 0x164_01f1_8780 && n <= 0x164_01f1_8780 - lo) ||
   (o & 0x40 != 0 && 0x176_01ee_fc00 <= lo && lo <= 0x176_01ee_fd40 && n <= 0x176_01ee_fd40 - lo)
 }
 // inRanges (ownedRanges o) a
@@ -498,10 +508,12 @@ lemma KeptCall2(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, lo3: bv64,
 
 // the boot facts (Spec.lean bootMem): the pointer at RA 0x102_0001_62d0 is 0x64_01f1_8000; the
 // key table's pointer at RA 0x102_0001_6660 is B + 0xfc00 (0x309d8-0x309e4, B from 0x270); the key
-// area's at RA 0x102_0001_63c0 is B (0x3fc0) and at RA 0x102_0001_6630 is B + 0xfd80 (0x3fe8)
+// area's at RA 0x102_0001_63c0 is B (0x3fc0), at RA 0x102_0001_6630 is B + 0xfd80 (0x3fe8) and at
+// RA 0x102_0001_6628 is B + 0xf800 (0x3fd8: the security settings S, FINDINGS D15)
 ghost predicate BootFacts(m: Mem) {
   Load(m, 0x102_0001_62d0, 8) == 0x64_01f1_8000 && Load(m, 0x102_0001_6660, 8) == 0x76_01ee_fc00 &&
-  Load(m, 0x102_0001_63c0, 8) == 0x76_01ee_0000 && Load(m, 0x102_0001_6630, 8) == 0x76_01ee_fd80
+  Load(m, 0x102_0001_63c0, 8) == 0x76_01ee_0000 && Load(m, 0x102_0001_6630, 8) == 0x76_01ee_fd80 &&
+  Load(m, 0x102_0001_6628, 8) == 0x76_01ee_f800
 }
 lemma BootKept(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem)
   requires Kept(h1, lo, len, m0, m) && BootFacts(m0)
@@ -628,6 +640,24 @@ lemma FrameStore(h1: bv64, pc: bv64, own: bv16, top: bv64, F: bv64, ea: bv64, sz
 lemma ProtFlagStore(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, a: bv64)
   requires ValidH1(h1) && own & 2 != 0 && a == 0x164_01f1_8678
   ensures StoreOK(h1, pc, own, lo, len, a, 8)
+{ reveal StoreOK(); }
+
+// a store to the settings mirror in P (OwnedCell, bit 0x2) with 0x62c4 held
+lemma MirrorStore(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, a: bv64, n: bv64)
+  requires ValidH1(h1) && own & 2 != 0 && 1 <= n <= 8
+  requires (a == 0x164_01f1_8614 && n <= 4) || (0x164_01f1_8638 <= a && a <= 0x164_01f1_8650 - n)
+  ensures StoreOK(h1, pc, own, lo, len, a, n)
+{ reveal StoreOK(); }
+
+// the stat counters' mirror P + 0x700 (0x80 bytes) is an interval of cells of 0x62c4
+lemma MirrorRange(own: bv16)
+  requires own & 2 != 0
+  ensures RangeOwnedE(own, 0x64_01f1_8700, 0x80)
+{ }
+
+lemma FlagStore(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, a: bv64)
+  requires ValidH1(h1) && own & 0x20 != 0 && (a == 0x100_0000_0030 || a == 0x164_01f1_8610)
+  ensures StoreOK(h1, pc, own, lo, len, a, 4)
 { reveal StoreOK(); }
 
 // the save slots of a handler's prologue (std r12,-8(r1); std r30,-0x18(r1); std r31,-0x10(r1))

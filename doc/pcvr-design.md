@@ -764,6 +764,8 @@ unmarked store to such a cell fails `StoreOK`. First users: 0x20 and 0x1f (roots
   (the A13 check): a table predicate reads only stable cells (its `Kept` lemma needs that), which
   are never stack, so it means the same with or without lifted slots. Used by `Priv`, the far
   function 0xb100 behind its stub, which needs the far-call table.
+  `BootFacts(mem)` is exempt for the same reason (it reads only `Boot` cells, which `Kept` keeps
+  and which are never stack; 2026-12-03): `Mirror` and `DvdVer` need P's and S's pointers.
 - **A buffer followed across stores:** `StoreFacts` (read over write) for hints at the stores.
   0x1f builds its SLB entries in a frame buffer and copies them; its loops carry the fact about
   byte 6 of each entry (bits 15:12 of the doubleword), not the 8-byte load, and the hints state
