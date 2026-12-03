@@ -35,6 +35,9 @@ pub struct Routine {
     /// `isolate`: each assertion of the routine is its own verification condition
     /// (`{:isolate_assertions}`), for a routine whose batches of cheap goals time out together
     pub isolate: bool,
+    /// `keep K SZ AT`: the frame cell [r1_0 - K, + SZ) keeps, after AT, the value it has at AT
+    /// (doc/pcvr-design.md §15); AT's hint `kpI := mem;` captures the memory
+    pub keeps: Vec<(u64, u64, u64)>,
     pub frame: Option<String>,
     pub saves: Vec<String>,
     pub writes: Option<(String, String)>,
@@ -183,6 +186,18 @@ pub fn parse(path: &str) -> Res<Vec<Routine>> {
             "hole2" => r.hole2 = Some(pair(rest)?),
             "loadfacts" => r.loadfacts = true,
             "isolate" => r.isolate = true,
+            "keep" => {
+                let w = words(rest);
+                if w.len() != 3 {
+                    return Err(format!("{at}: keep K SZ AT"));
+                }
+                let (k, sz, a) = (hex(&w[0])?, hex(&w[1])?, hex(&w[2])?);
+                if sz != 4 && sz != 8 {
+                    return Err(format!("{at}: keep: SZ is 4 or 8"));
+                }
+                r.hints.entry(a).or_default().insert(0, format!("kp{} := mem;", r.keeps.len()));
+                r.keeps.push((k, sz, a));
+            }
             "frame" => {
                 r.frame = Some(rest.to_string());
                 r.hole = Some((format!("RealAddr(r1 - {rest})"), rest.to_string()));

@@ -136,7 +136,20 @@ Goals, for every reachable state and every thread:
     out, the 16-byte IV (written back) and the 0x150 bytes below r1 (read 2026-12-03, the crypto
     footprint census); out free memory off the stack (`KFree`: bit 63 set, at most 2^32 bytes,
     `RangeFree`, not this thread's stack), the IV free memory below 2^40. AesBlock's output may
-    likewise be `KFree`. Called by 0x3d.
+    likewise be `KFree`. Called by 0x3d;
+  - RSA (an RSA footprint census of 2026-12-03, every store of the call trees; tables in the
+    session's census notes, summarised in FINDINGS D20): the public operation `0xb400` (`RsaPub`,
+    far `0x21128`: returns 0 unless 1 <= n <= 0x40 and the input < the modulus, before any store
+    outside its stack; output [r4, r4 + 8n), at most 0x200 bytes, its stack 0xc80 bytes below r1)
+    and the private one `0xb3f8` (`RsaPrv`, far `0x211a8` -> `0x20d28`, CRT: only h = key[0] >> 1
+    <= 0x20 is checked; output [r4, r4 + 16h), at most 0x200 bytes, its stack 0xeb0 bytes). The key
+    is read in memory, so only the 0x200 bound is assumed. Both also write, under the lock r2 +
+    0x1_6978 they take and release (`0x20000`, `0x1bc`/`0x1e8`), the pool pointer r2 + 0x1_6a88
+    and the pool [B + 0xc000, + 0x2800) in the key area: not `StoreT` cells of the model, to verify
+    when the crypto is (A11 is assumed). The byte-reversing copy `0xb3c0` (`BnSwap`, far `0x21240`,
+    a leaf: [r4, r4 + 8 r5)) and the PKCS#1 v1.5 check `0xb3b0` (`Pkcs`, far `0x20468`: its stack
+    only, 0x2f8 bytes). Called by `0x38d8` (`RsaVerify`, for 0x35) and 0x3b;
+  - `0xa880` as `MemcpyF`: memcpy (above) into the caller's frame, the destination a second hole.
 - **A12 proof checking** *(user)*: Dafny 4.11.0, its Boogie, and Z3 4.12.1 as that release bundles
   it (`setup.sh` pins the release by its hash). `run.sh` runs Z3 with `smt.case_split=1` and
   `smt.relevancy=1`. Also trusted:
@@ -471,6 +484,11 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   `specs/exvault.pcvs`): 0x4e (`0x6240`: the memset `0x628c`), 0x51 (`0x6498`: `0x65ac`,
   `0x65b8`, `0x65c0`; the slot's offset and size from the image's tables, left arbitrary) and 0x4f
   (`0x62c0`, load: the memcpy `0x6354`, the open `0x635c` in place, the memset `0x637c`).
+- VERIFIED (`specs/rsa.pcvs`): 0x35 (`0x7978`, the factory response: the kernel's 0x100 bytes
+  checked as an RSA signature by `0x38d8`, `RsaVerify`, verified, under one of two image keys;
+  then `Flags`, `KeyFlags`, `Mirror`) and 0x3b (`0x51b8`, RSA private crypt with a stored key into
+  the kernel's buffer: the output is raw memory below 2^40 even when another thread changes key[0]
+  in between, FINDINGS D20).
 - FAILS, only at its write into a key slot (the key area's slots are written with no lock, §5.5;
   `specs/keys.pcvs`): 0x33 (`0x7db0`, generate a random key: the RNG call `0x7e74` over the slot).
   Its callee `0x73c0` (`KeyScan`: the key ids' slots scanned, then `Flags`) and `0x7310`
@@ -481,7 +499,7 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   `LineCopy`) and its copy back `0x3358` (`KPageOut`, a tail call), `0x398` (`RmiSet`), the seals
   `0x36a8` (`Seal`, 0x4000 bytes) and `0x6828` (`SetSeal`, 0x400) and the opens `0x3760` (`Open`)
   and `0x6760` (`SetOpen`), each for a `BufOK` blob, and `0x2b70` (`SetBump`, loads only).
-- ASSUMED (the dispatcher's result depends on them): the other 52 distinct targets of the table.
+- ASSUMED (the dispatcher's result depends on them): the other 50 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
   0x6b and others (stores into the key area at 0x76_01ee_0000 through the pointers
   boot writes at r2 + 0x1_63c0..0x1_6660, §5.5: the census finds most of it written with no lock, an

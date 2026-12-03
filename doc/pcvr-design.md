@@ -883,7 +883,7 @@ shows no reads there but the two handlers' own homes. Other threads are unaffect
 lies in their own blocks (h1 = 0x6a_01f6_0000 + 0x2000 t, SOFTWARE.md). No pcvr change; the handler
 contract and the dispatcher's hole stay.
 
-### 15. `keep`: a frame cell in memory whose value a routine reads again much later (design)
+### 15. `keep`: a frame cell in memory whose value a routine reads again much later
 **Problem.** 0x36 copies the kernel's 0x80-byte header into its frame (memcpy, so the cells are a
 `buffer`, not lifted), reads its size at `0x4348` and reads it again at `0x4f1c`/`0x4f28`, about
 200 steps and 60 calls later, for the memset and the copy back. Carrying the value by hints needs a
@@ -904,6 +904,9 @@ every path from AT, the value it has after AT's step. pcvr emits:
 A load of the cell after AT then sees `Load(mem, A, SZ) == Load(kp, A, SZ)` and, by the load at
 AT, the register it read there. Nothing is assumed: every fact is a lemma call with its
 preconditions checked. A memory φ at a join takes the fact from each incoming edge (as hints, §12).
+Implemented 2026-12-03 (`keep K SZ AT`; lemmas `KeepEnv`, `KeepCall`, `KeepCall2`, `KeepStore`,
+`KeepZero` in `lib/Lift.dfy`; loop headers dominated by AT get the fact as an invariant); not yet
+used by a corpus routine (for 0x36).
 
 ## What `pcv.py` features carry over
 

@@ -148,7 +148,44 @@ struct W<'a> {
     posts: Vec<String>,
     /// the block being rendered is a loop header (its Inv statements are the loop's invariants)
     at_header: bool,
+    /// `keep` cells (doc/pcvr-design.md §15)
+    keeps: Vec<KeepE>,
     out: Vec<String>,
+}
+
+/// a `keep` cell: [r1_0 - k, + sz) keeps the value it has in `kp{i}` in the blocks `AT`'s block
+/// dominates, after the hint `kp{i} := mem;` there
+struct KeepE {
+    i: usize,
+    k: u64,
+    sz: u64,
+    blk: usize,
+    dom: BTreeSet<usize>,
+    active: bool,
+}
+
+impl KeepE {
+    fn a(&self) -> String {
+        format!("r1_0 - 0x{:x}", self.k)
+    }
+    /// the fact carried across a step: the lemma call, from the step's input to its output memory
+    fn env(&self, m: &str, out: &str) -> String {
+        format!("KeepEnv(h1, r1_0, 0x{k:x}, {a}, {z}, {z}, kp{i}, {m}, {out});", k = self.k, a = self.a(), z = self.sz, i = self.i)
+    }
+    fn call(&self, holes: &[(&str, &str)], m: &str, out: &str) -> String {
+        let hs: Vec<String> = holes.iter().map(|(l, n)| format!("{l}, {n}")).collect();
+        let nm = if holes.len() == 2 { "KeepCall2" } else { "KeepCall" };
+        format!("{nm}(h1, r1_0, 0x{k:x}, {a}, {z}, {z}, {}, kp{i}, {m}, {out});", hs.join(", "), k = self.k, a = self.a(), z = self.sz, i = self.i)
+    }
+    fn store(&self, m: &str, n: u64) -> String {
+        format!("KeepStore({m}, ra, {n}, v, {a}, {z}, kp{i});", a = self.a(), z = self.sz, i = self.i)
+    }
+    fn zero(&self, m: &str) -> String {
+        format!("KeepZero({m}, line, {a}, {z}, {z}, kp{i});", a = self.a(), z = self.sz, i = self.i)
+    }
+    fn inv(&self, m: &str) -> String {
+        format!("Load({m}, RealAddr({a}), {z}) == Load(kp{i}, RealAddr({a}), {z})", a = self.a(), z = self.sz, i = self.i)
+    }
 }
 
 impl W<'_> {
@@ -196,6 +233,7 @@ impl W<'_> {
                     if self.lifted { format!("  assert {nn}_Out(ra, {n}, r1_0);  // misses the frame") } else { String::new() },
                     format!("  KeptStoreV(h1, {own}, {hl}, {hn}, mem_0, {}, ra, {n}, {n}, v);", name(mem)),
                     format!("  {} := Store({}, ra, {n}, v);", name(out), name(mem)),
+                    self.keeps.iter().filter(|k| k.active).map(|k| format!("  {}", k.store(&name(mem), *n))).collect::<Vec<_>>().join(" "),
                     "}".to_string(),
                 ];
                 for x in l.into_iter().filter(|x| !x.is_empty()) {
@@ -225,6 +263,7 @@ impl W<'_> {
                         format!("  KeptStore(h1, 0x{pc:x}, {own}, {hl}, {hn}, mem_0, {}, ra, {n}, {n}, v);", name(mem))
                     },
                     format!("  {} := Store({}, ra, {n}, v);", name(out), name(mem)),
+                    self.keeps.iter().filter(|k| k.active).map(|k| format!("  {}", k.store(&name(mem), *n))).collect::<Vec<_>>().join(" "),
                     // a routine passing stack arguments (a `stackargs` callee) reads its frame
                     // stores back in the callee's precondition: the stored value, as a fact
                     if self.stackargs && *guard == Guard::Frame && (*n == 4 || *n == 8) {
@@ -258,6 +297,7 @@ impl W<'_> {
                         format!("  KeptZero(h1, 0x{pc:x}, {own}, {hl}, {hn}, mem_0, {}, line, 128);", name(mem))
                     },
                     format!("  {} := Zero({}, line, 128);", name(out), name(mem)),
+                    self.keeps.iter().filter(|k| k.active).map(|k| format!("  {}", k.zero(&name(mem)))).collect::<Vec<_>>().join(" "),
                     "}".to_string(),
                 ];
                 for x in l.into_iter().filter(|x| !x.is_empty()) {
@@ -302,6 +342,10 @@ impl W<'_> {
                     } else {
                         format!("  KeptCall(h1, {hl}, {hn}, c_lo, c_len, mem_0, {mem_in}, {mem_out}); KeptStackX(h1, c_lo, c_len, {mem_in}, {mem_out});")
                     },
+                    {
+                        let holes: &[(&str, &str)] = if c.hole2.is_some() { &[("c_lo", "c_len"), ("c_lo2", "c_len2")] } else { &[("c_lo", "c_len")] };
+                        self.keeps.iter().filter(|k| k.active).map(|k| format!("  {}", k.call(holes, &mem_in, &mem_out))).collect::<Vec<_>>().join("\n")
+                    },
                     // the slots live after the call lie outside the callee's hole (§11: a dead one it
                     // covers is not read again before it is written)
                     if self.lifted && !live.is_empty() {
@@ -331,7 +375,8 @@ impl W<'_> {
                 } else {
                     format!("{} := Env(h1, {o}, {m}); KeptEnv(h1, {o}, {hl}, {hn}, mem_0, {m}, {});", name(out), name(out), o = name(own), m = name(mem))
                 };
-                self.line(ind, l)
+                let ks: String = self.keeps.iter().filter(|k| k.active).map(|k| format!(" {}", k.env(&name(mem), &name(out)))).collect();
+                self.line(ind, l + &ks)
             }
             S::Hint(t, xs) => {
                 // a hint whose `mem` is a φ of a block was stated on each incoming edge
@@ -363,8 +408,18 @@ impl W<'_> {
                 let pc = self.f.ea.get(b).copied().unwrap_or(0);
                 let stmts = self.f.blocks[*b].stmts.clone();
                 self.at_header = self.invs.contains_key(b);
+                for kp in self.keeps.iter_mut() {
+                    kp.active = kp.dom.contains(b) && kp.blk != *b;
+                }
                 for s in &stmts {
                     self.stmt(s, pc, ind);
+                    if let S::Hint(t, _) = s {
+                        for kp in self.keeps.iter_mut() {
+                            if *t == format!("kp{} := mem;", kp.i) {
+                                kp.active = true;
+                            }
+                        }
+                    }
                 }
             }
             Code::If(b, x, y) => {
@@ -698,6 +753,30 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     let fo = renumber(&fo);
     let idom = ssa::idoms(&fo);
     let preds = bb::preds(&fo);
+    // `keep` cells: AT's block (the one with its capture hint) and the blocks it dominates
+    let dominates = |a: usize, mut x: usize| loop {
+        if x == a {
+            break true;
+        }
+        if x == 0 || idom[x] == usize::MAX {
+            break false;
+        }
+        x = idom[x];
+    };
+    let mut keeps: Vec<KeepE> = vec![];
+    if vmem && !r.keeps.is_empty() {
+        return Err(format!("{n}: `keep` is not for interrupt vectors"));
+    }
+    for (i, &(k, sz, at)) in r.keeps.iter().enumerate() {
+        let cap = format!("kp{i} := mem;");
+        let blk = fo
+            .blocks
+            .iter()
+            .position(|b| b.stmts.iter().any(|st| matches!(st, S::Hint(t, _) if *t == cap)))
+            .ok_or(format!("{n}: keep: no instruction at 0x{at:x} (or it is unreachable)"))?;
+        let dom = (0..fo.blocks.len()).filter(|&b| dominates(blk, b)).collect();
+        keeps.push(KeepE { i, k, sz, blk, dom, active: false });
+    }
     // inlining: values used once, inside an expression
     let (ex, other) = uses(&fo);
     let mut inl: BTreeMap<SV, E<SV>> = BTreeMap::new();
@@ -721,7 +800,12 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         for (d, _) in &b.phis {
             match &d.0 {
                 V::Mem if vmem => v.push(format!("MemPostV(mem_0, {})", name(d))),
-                V::Mem => v.push(format!("MemPost(h1, {hl}, {hn}, mem_0, {})", name(d))),
+                V::Mem => {
+                    v.push(format!("MemPost(h1, {hl}, {hn}, mem_0, {})", name(d)));
+                    for kp in keeps.iter().filter(|kp| kp.dom.contains(&bi) && kp.blk != bi) {
+                        v.push(kp.inv(&name(d)));
+                    }
+                }
                 V::Reg(rg) => {
                     if sizes[rg] < 8 {
                         v.push(format!("{} & !Mask({}) == 0", name(d), sizes[rg]));
@@ -776,6 +860,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         contracts,
         invs,
         at_header: false,
+        keeps,
         out: vec![],
     };
     let succ = |b: usize| fo.blocks[b].term.succs();
@@ -819,6 +904,9 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     }
     l.extend(h);
     l.push("{".into());
+    for i in 0..r.keeps.len() {
+        l.push(format!("  ghost var kp{i}: Mem := mem_0;  // keep (doc/pcvr-design.md §15)"));
+    }
     // Mask: the simplifier relies on the mask facts; RangeOK: a `writes` callee's precondition,
     // a disjunction of the opaque RangeFree and RangeOwnedE (each revealed where needed)
     let mut rev: Vec<String> = vec![if vmem { "MemPostV" } else { "MemPost" }.into(), "Mask".into(), "RangeOK".into()];

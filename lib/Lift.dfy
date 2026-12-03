@@ -90,3 +90,76 @@ lemma HoleClear(h1: bv64, r1: bv64, lo: bv64, klo: bv64, len: bv64, s: bv64, ks:
   requires lo == r1 - klo && s == r1 - ks && 1 <= m && m <= ks && len <= klo && klo - len >= ks
   ensures Clear(RealAddr(lo), len, RealAddr(s), m)
 { reveal RealAddr(); assert RealAddr(lo) == RealAddr(r1) - klo && RealAddr(s) == RealAddr(r1) - ks; }
+
+// ---- keep (doc/pcvr-design.md §15): a cell [a, a + sz) of the frame, a = r1 - k, keeps the value
+// it has in kp, step by step. The address is an expression argument (§13: not Lit-wrapped).
+predicate KeepOK(h1: bv64, r1: bv64, k: bv64, sz: bv64) {
+  ValidH1(h1) && 0x200 <= r1 - h1 && r1 - h1 <= 0x1f00 && sz <= k && k <= (r1 - h1) - 0x200
+}
+lemma KeepR(h1: bv64, r1: bv64, k: bv64, a: bv64, sz: bv64)
+  requires KeepOK(h1, r1, k, sz) && a == r1 - k && (sz == 4 || sz == 8)
+  ensures StackR(h1, RealAddr(a)) && StackR(h1, RealAddr(a) + (sz - 1)) && RealAddr(a) <= RealAddr(a) + (sz - 1)
+{ reveal RealAddr(); reveal ValidH1(); reveal StackR(); reveal InR(); }
+// across an Env step (Env's StackKeepX: the whole stack)
+lemma KeepEnv(h1: bv64, r1: bv64, k: bv64, a: bv64, sz: nat, szb: bv64, kp: Mem, m: Mem, m': Mem)
+  requires (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
+  requires KeepOK(h1, r1, k, szb) && a == r1 - k
+  requires StackKeepX(h1, 0, 0, m, m') && Load(m, RealAddr(a), sz) == Load(kp, RealAddr(a), sz)
+  ensures Load(m', RealAddr(a), sz) == Load(kp, RealAddr(a), sz)
+{ KeepR(h1, r1, k, a, szb); StackLoadKept(h1, m, m', RealAddr(a), sz); }
+// across a call: the cell outside the callee's hole
+lemma KeepCall(h1: bv64, r1: bv64, k: bv64, a: bv64, sz: nat, szb: bv64, lo: bv64, len: bv64, kp: Mem, m: Mem, m': Mem)
+  requires (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
+  requires KeepOK(h1, r1, k, szb) && a == r1 - k && Clear(lo, len, RealAddr(a), szb)
+  requires StackKeepX(h1, lo, len, m, m') && Load(m, RealAddr(a), sz) == Load(kp, RealAddr(a), sz)
+  ensures Load(m', RealAddr(a), sz) == Load(kp, RealAddr(a), sz)
+{
+  KeepR(h1, r1, k, a, szb);
+  var b := RealAddr(a);
+  forall i: bv64 | i < szb ensures Rd8(m', b + i) == Rd8(m, b + i) {
+    reveal StackR(); reveal InR();
+    assert StackR(h1, b + i);
+  }
+  assert Rd8(m', b) == Rd8(m, b) && Rd8(m', b + 1) == Rd8(m, b + 1) && Rd8(m', b + 2) == Rd8(m, b + 2) && Rd8(m', b + 3) == Rd8(m, b + 3);
+  if sz == 8 {
+    assert Rd8(m', b + 4) == Rd8(m, b + 4) && Rd8(m', b + 5) == Rd8(m, b + 5) && Rd8(m', b + 6) == Rd8(m, b + 6) && Rd8(m', b + 7) == Rd8(m, b + 7);
+  }
+}
+lemma KeepCall2(h1: bv64, r1: bv64, k: bv64, a: bv64, sz: nat, szb: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, kp: Mem, m: Mem, m': Mem)
+  requires (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
+  requires KeepOK(h1, r1, k, szb) && a == r1 - k && Clear(lo, len, RealAddr(a), szb) && Clear(lo2, len2, RealAddr(a), szb)
+  requires StackKeepX2(h1, lo, len, lo2, len2, m, m') && Load(m, RealAddr(a), sz) == Load(kp, RealAddr(a), sz)
+  ensures Load(m', RealAddr(a), sz) == Load(kp, RealAddr(a), sz)
+{
+  KeepR(h1, r1, k, a, szb);
+  var b := RealAddr(a);
+  forall i: bv64 | i < szb ensures Rd8(m', b + i) == Rd8(m, b + i) {
+    reveal StackR(); reveal InR();
+    assert StackR(h1, b + i);
+  }
+  assert Rd8(m', b) == Rd8(m, b) && Rd8(m', b + 1) == Rd8(m, b + 1) && Rd8(m', b + 2) == Rd8(m, b + 2) && Rd8(m', b + 3) == Rd8(m, b + 3);
+  if sz == 8 {
+    assert Rd8(m', b + 4) == Rd8(m, b + 4) && Rd8(m', b + 5) == Rd8(m, b + 5) && Rd8(m', b + 6) == Rd8(m, b + 6) && Rd8(m', b + 7) == Rd8(m, b + 7);
+  }
+}
+// across a store of n bytes at ra apart from the cell (the routine's obligation)
+lemma KeepStore(m: Mem, ra: bv64, n: nat, v: bv64, a: bv64, sz: nat, kp: Mem)
+  requires (n == 1 || n == 2 || n == 4 || n == 8) && (sz == 4 || sz == 8)
+  requires RealAddr(a) - ra >= n as bv64 && ra - RealAddr(a) >= sz as bv64
+  requires Load(m, RealAddr(a), sz) == Load(kp, RealAddr(a), sz)
+  ensures Load(Store(m, ra, n, v), RealAddr(a), sz) == Load(kp, RealAddr(a), sz)
+{ StoreLoadFrame(m, ra, n, v); }
+// across a zeroed line
+lemma KeepZero(m: Mem, line: bv64, a: bv64, sz: nat, szb: bv64, kp: Mem)
+  requires (sz == 4 && szb == 4) || (sz == 8 && szb == 8)
+  requires RealAddr(a) - line >= 128 && line - RealAddr(a) >= szb
+  requires Load(m, RealAddr(a), sz) == Load(kp, RealAddr(a), sz)
+  ensures Load(Zero(m, line, 128), RealAddr(a), sz) == Load(kp, RealAddr(a), sz)
+{
+  var b := RealAddr(a);
+  forall i: bv64 | i < szb ensures Rd8(Zero(m, line, 128), b + i) == Rd8(m, b + i) { }
+  assert Rd8(Zero(m, line, 128), b) == Rd8(m, b) && Rd8(Zero(m, line, 128), b + 1) == Rd8(m, b + 1) && Rd8(Zero(m, line, 128), b + 2) == Rd8(m, b + 2) && Rd8(Zero(m, line, 128), b + 3) == Rd8(m, b + 3);
+  if sz == 8 {
+    assert Rd8(Zero(m, line, 128), b + 4) == Rd8(m, b + 4) && Rd8(Zero(m, line, 128), b + 5) == Rd8(m, b + 5) && Rd8(Zero(m, line, 128), b + 6) == Rd8(m, b + 6) && Rd8(Zero(m, line, 128), b + 7) == Rd8(m, b + 7);
+  }
+}

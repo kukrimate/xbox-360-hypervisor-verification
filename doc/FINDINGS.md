@@ -297,6 +297,25 @@ with EA 0x2) and by 0x41 (`0x5c8c`: a system update is accepted only if its +0x1
 any value and thereby chooses which updates 0x41 accepts. What 0x41's check protects is not yet
 established. Verified by reading (2026-12-03).
 
+## D20 (low): 0x3b checks the key's length, then RSA reads it again: a kernel-buffer overrun
+0x3b (HvxKeysRsaPrvCrypt, `0x51b8`) checks r5 == r7 == 8 key[0] (`0x52bc`-`0x52d4`), the input
+r4 and output r6 as kernel buffers of r5 bytes (KBuf), and calls RSA private (`0xb3f8` ->
+`0x211a8`), which reads key[0] again (`0x211a8`) and writes 16 (key[0] >> 1) bytes, up to 0x200,
+to the output (`0x20e2c`, `0x20e8c`). The keys 0x100-0x10d live in the vault V, which 0x51 writes
+from the kernel with no lock (D13). A kernel racing 0x51 against 0x3b thus makes the RSA write up
+to 0x200 - r5 bytes past its output buffer, which KBuf checked to end at or below physical
+0x2000_0000. Verified by reading (2026-12-03). Raw memory below 2^40 holds no HV invariant in the
+model (HV memory is reached only hashed), so 0x3b verifies; the overrun can only hit the kernel's
+own memory, or what lies at physical 0x2000_0000 and above (not established). The output values
+come from the attacker's key (D12).
+The RSA footprint census (2026-12-03, delegated, its load-bearing claims spot-checked: the frames
+and the argument order) also noted, not yet checked by me: the pool [B + 0xc000, + 0x2800) keeps
+CRT intermediates after the private operation (never cleared: `0x20d08`); the PKCS#1 check takes
+the expected encoding from a byte of the signature itself (`0x2049c`, buf[0x16]: 0 and 0x1a select
+a DigestInfo prefix, anything else none); its length check is on the low word only (`0x20490`)
+while the compare `0x23500` counts the full 64 bits (its callers pass bounded lengths); the
+correction loop of `0x24870` (`0x24a90`-`0x24a98`) has no evident termination bound.
+
 ## Decisions (user)
 - JP and JH stay invariants; D2 and D4 are their known violations.
 - No assumption about image placement is added to exclude D4.

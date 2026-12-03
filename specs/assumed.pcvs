@@ -18,6 +18,17 @@ contract Memcpy @ 0xa880
   requires r1 - h1 - 0x208 < 0x1cf8
   hole     RealAddr(r1 - 8), 8
 
+# 0xa880 as Memcpy, into the caller's frame (at most 0x400 bytes above its r1): the destination
+# is a second hole (0x35 copies the kernel's signature into its frame).
+contract MemcpyF @ 0xa880
+  reads    r1 r3 r4 r5 LR
+  modifies r0 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca
+  saves    r1 r3 LR
+  requires r5 & 0xffff_ffff <= 0x400 && r3 - r1 <= 0x400 - (r5 & 0xffff_ffff)
+  requires r1 - h1 - 0x208 < 0x1cf8
+  hole     RealAddr(r1 - 8), 8
+  hole2    RealAddr(r3), r5 & 0xffff_ffff
+
 # SHA-1 0x4_0002_2db8, called through its far-call stub 0xb4d8 (li r11,0x214; b 0x77c: the stub's
 # jump through the far table is part of the assumption): sha(a = r3, la = r4, b = r5, lb = r6,
 # c = r7, lc = r8, out = r9, lout = r10) hashes the three buffers and writes the first lout (<= 20)
@@ -283,3 +294,57 @@ contract HmacShaG @ 0xb458
   requires 0x6c0 <= r1 - h1 && r1 - h1 <= 0x1f00
   hole     RealAddr(r1 - 0x4c0), 0x4c0
   hole2    RealAddr(r1 + 0x60), 0x10
+
+# 0xb3c0 (far stub, li r11,0x188; b 0x77c -> far 0x21240): copies r5 doublewords from r3 to r4,
+# each byte-reversed (two stwbrx). Read 2026-12-03 (RSA footprint census): a leaf, no stack, stores
+# only [r4, r4 + 8 r5); CTR = r5 (all 64 bits), so r5 is bounded. The destination in the caller's
+# frame. Assumed (A11).
+contract BnSwap @ 0xb3c0
+  reads    r1 r3 r4 r5 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r5 <= 0x40 && r4 - r1 <= 0x400 - (r5 << 3)
+  hole     RealAddr(r4), r5 << 3
+
+# 0xb400 (far stub, li r11,0x1a8; b 0x77c -> far 0x21128): RSA public operation: input r3, output
+# r4, key r5 (n = key word 0, e = word 1, modulus at key + 0x10). Read 2026-12-03 (RSA footprint
+# census, doc/FINDINGS.md D20): returns 0 unless 1 <= n <= 0x40 and input < modulus, before any
+# store outside its stack; writes [r4, r4 + 8n) (at most 0x200 bytes: the key is read in memory,
+# where other threads may change it, so only the bound is assumed), its stack down to r1 - 0xc80
+# (0x21128 0x280, 0x20910 0x110, 0x24870 0x8f0), and, under the lock r2 + 0x1_6978 it takes and
+# releases (0x20000), the scratch pool's pointer r2 + 0x1_6a88 and the pool [B + 0xc000, + 0x2800)
+# in the key area. Here the output in the caller's frame (one hole from its stack up through it).
+# Assumed (A11).
+contract RsaPub @ 0xb400
+  reads    r1 r2 r3 r4 r5 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6978)) == 0
+  requires r4 - r1 <= 0x400 - 0x200
+  requires 0x1080 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0xc80), 0xc80 + (r4 - r1) + 0x200   # its stack up through the output
+
+# 0xb3f8 (far stub, li r11,0x1a4; b 0x77c -> far 0x211a8 -> 0x20d28): RSA private operation (CRT):
+# input r3, output r4, key r5 (h = key word 0 >> 1). Read 2026-12-03 (RSA footprint census): only
+# h <= 0x20 is checked, before any store outside its stack; writes [r4, r4 + 16h) (at most 0x200
+# bytes; h read in memory, so only the bound is assumed), its stack down to r1 - 0xeb0, and the
+# lock, pool pointer and pool as RsaPub. The output BufOK. Assumed (A11).
+contract RsaPrv @ 0xb3f8
+  reads    r1 r2 r3 r4 r5 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6978)) == 0
+  requires BufOK(h1, own, r4, 0x200)
+  requires 0x10b0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0xeb0), 0xeb0
+
+# 0xb3b0 (far stub, li r11,0x180; b 0x77c -> far 0x20468): PKCS#1 v1.5 signature check of the
+# buffer r4 of r5 bytes against the 20-byte digest r3; returns 1 if equal. Read 2026-12-03 (RSA
+# footprint census): stores only its stack, down to r1 - 0x2f8 (its frame 0x270 with the encoded
+# message, 0x203a8's 0x80, memcpy's 8 bytes). Assumed (A11).
+contract Pkcs @ 0xb3b0
+  reads    r1 r2 r3 r4 r5 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires 0x500 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x2f8), 0x2f8

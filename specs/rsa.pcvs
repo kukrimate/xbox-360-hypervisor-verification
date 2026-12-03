@@ -1,0 +1,61 @@
+# The RSA key syscalls: 0x35 (set the factory response, checked by RSA signatures) and 0x3b (RSA
+# private crypt with a stored key). Their crypto is assumed (A11: BnSwap, RsaPub, RsaPrv, Pkcs).
+
+# 0x38d8: verifies the 0x100-byte signature r4 against the 20-byte digest r3 under the public key
+# r5 (n = key word 0 doublewords, at most 0x40, else 0): byte-reverses it into its frame (BnSwap),
+# RSA in place (RsaPub), reverses back and checks the PKCS#1 encoding (Pkcs). Returns 1 if valid.
+routine RsaVerify @ 0x38d8
+  range 0x38d8 0x3978
+  range 0xa858 0xa870
+  inline 0xa808 0xa81c 0x38e0
+  calls Check204 BnSwap RsaPub Pkcs
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r28 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6978)) == 0
+  requires 0x1380 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires r5 - r2 < 0x2_0000   # the key: image data (0x35's two keys)
+  frame    0x280
+  hole     RealAddr(r1 - 0xf00), 0xf00   # and RsaPub's stack below the frame
+  buffer   -0x230 0x200   # the number
+  isolate   # batches of cheap goals time out together
+  hint 0x3938 assert r1 == r1_0 - 0x280;
+  reveal   RealAddr, LockBit, ValidH1, StackR, InR
+
+# 0x35 (0x7978, HvxKeysSetFactoryResponse): if the flags at EA 0x30 have 0x2 and 0x40 set, for r4
+# = 0x100, copies the kernel's 0x100 bytes (KBuf) into its frame and checks them as a signature
+# (RsaVerify) over the digest at r2 + 0x1_1208... under the key at r2 + 0x1_6640, or under the key
+# at r2 + 0x1_09c8 if its size word is 0x20; if valid, sets the flag 0x4 (Flags), recomputes the
+# status (KeyFlags) and mirrors the settings (Mirror).
+routine H35 @ 0x7978
+  range 0x7978 0x7a8c
+  implements Handler
+  calls Check204 KBuf MemcpyF RsaVerify Flags KeyFlags Mirror
+  stops 0x218
+  frame 0x170
+  buffer -0x120 0x100   # the signature
+  hint 0x7a40 BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem);
+  hint 0x7a44 BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem);
+  hint 0x7a48 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit
+
+# 0x3b (0x51b8, HvxKeysRsaPrvCrypt): if the flags have 0x2, 0x80 and 0x1 set, for a key id r3 (<
+# 0x39 in the key area, or 0x100-0x10d in the vault V) whose flag word has bit 21 (for 0x34, 0x35:
+# Priv), checks r5 == r7 == 8 key[0] and the kernel's buffers r4 (input, r5 bytes) and r6 (output,
+# r7 bytes) (KBuf), then RsaPrv with the key in place. RsaPrv reads key[0] again and writes up to
+# 16 (key[0] >> 1) bytes, at most 0x200: if another thread changes key[0] in between (0x51 writes
+# V's slots), the output overruns the kernel's buffer (FINDINGS D20). The buffer is raw memory below
+# 2^40, so even 0x200 bytes stay in free memory: no HV invariant depends on it.
+routine H3b @ 0x51b8
+  range 0x51b8 0x5340
+  range 0xa850 0xa870
+  inline 0xa800 0xa81c 0x51c0
+  implements Handler
+  calls Priv KBuf RsaPrv
+  stops 0x218
+  frame 0x90
+  hint 0x5288 { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x5230 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x526c { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x5300 { reveal RangeFree(); FreeBuf(h1, own, r4, 0x200); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit
