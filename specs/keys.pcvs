@@ -1,0 +1,63 @@
+# The key area's status: 0x33 (generate a random key) and the routines that recompute the status
+# flags at EA 0x30 after a key changes. The key area B (pointer at r2 + 0x1_63c0, a boot fact) holds
+# the key slots B + 0x18 + off (offset halfwords at r2 + 0x1_0e48, size and flag words at r2 +
+# 0x1_0ec0, ids 0-0x38). Its slots are written with no lock (SPEC §5.5): 0x33's write into a slot is
+# expected to FAIL (tests/expected.txt), as the rule stays (user, 2026-12-03).
+
+# 0x7310: from the flags at EA 0x30, the first key slot's byte (B + 0x18) and the boot flags at
+# EA 0x6, sets 0x8 and clears 0x200 of EA 0x30, or sets 0x208 (Flags, tail calls), or returns. A
+# leaf otherwise: loads only.
+routine KeyFlags @ 0x7310
+  range 0x7310 0x73b4
+  calls Flags
+  modifies r3 r4 r10 r11 r12 crall r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x280 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_665c)) == 0
+  requires BootFacts(mem)
+  # its tail calls return to its caller: as Flags requires of its return address
+  requires !(LR - 0x3830 < 0x5c || LR - 0xa80c < 0x14 || LR - 0xa85c < 0x18)
+  hole     RealAddr(r1 - 0x70), 0x70   # Flags's frame
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x73a8 BootKept(h1, RealAddr(r1_0 - 0x70), 0x70, mem_0, mem);
+  hint 0x73b4 BootKept(h1, RealAddr(r1_0 - 0x70), 0x70, mem_0, mem);
+
+# 0x73c0: if r3 != 0, scans the key ids 0-0x38 for the first whose flag bit 31 is set or whose slot
+# has a nonzero byte; sets 0x80 of EA 0x30 if none (all keys empty), else clears it (Flags); then
+# KeyFlags. Returns the index reached. Loads only, besides its frame and the callees.
+routine KeyScan @ 0x73c0
+  range 0x73c0 0x7490
+  calls Flags KeyFlags
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 crall r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x2e0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_665c)) == 0
+  requires BootFacts(mem)
+  frame    0x60
+  hole     RealAddr(r1 - 0xd0), 0xd0   # and Flags's frame below it
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x73f0 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x7474 BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem);
+  hint 0x7478 BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem);
+loop 0x73f4   # over the key ids; r7 the key area B (a boot fact)
+  invariant r1 == r1_0 - 0x60 && r31 < 0x39 && r8 == r2_0 + 0x1_0e48 && r6 == r2_0 + 0x1_0ec0
+  invariant r7 == 0x76_01ee_0000
+  ghost    own == own_0
+loop 0x7438   # over a slot's bytes: r10 in B + 0x18 + [0, 0x1_fffe), r11 the bytes left
+  invariant r1 == r1_0 - 0x60 && r31 < 0x39 && r8 == r2_0 + 0x1_0e48 && r6 == r2_0 + 0x1_0ec0
+  invariant r7 == 0x76_01ee_0000 && r11 <= 0xffff && r10 - 0x76_01ee_0018 <= 0x1_fffe - r11
+  ghost    own == own_0
+
+# 0x33 (0x7db0, generate a random key): if the flags at EA 0x30 have 0x2 and 0x1 set, for a key id
+# r3 < 0x39 whose flag word allows it (bits 16 and 20 set, bit 29 or 28, and EA 0x30 bit 0x4),
+# fills the key's slot with random bytes (0xb4a0: RC4 keystream over the slot, under the RNG's own
+# lock 0x6a90; the slot is in the key area, written with no lock: SPEC §5.5), then KeyScan(1).
+# Expected to FAIL at the RNG call 0x7e74 only (the slot is not BufOK; its size, from the key
+# table, is not known to be within RngF's 0x100 either).
+routine H33 @ 0x7db0
+  range 0x7db0 0x7e98
+  implements Handler
+  calls RngF KeyScan
+  frame 0x60
+  hint 0x7e7c BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem);
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit

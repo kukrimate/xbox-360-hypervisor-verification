@@ -24,3 +24,4 @@ H55 0x6b60 FINDINGS D15: S + 0x30 (activated) masked with no lock
 H55 0x6b7c FINDINGS D15: memset of S after a rejected blob with no lock
 H55 0x6b84 FINDINGS D15: S + 0x30 (activated) := -1 with no lock
 H55 0x6b88 FINDINGS D15: S + 0x28 (detected) written with no lock
+H33 0x7e74 SPEC 5.5: RNG keystream into a key slot with no lock (key area)

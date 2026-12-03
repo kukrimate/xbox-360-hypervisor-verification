@@ -874,16 +874,14 @@ lie in [h1 + 0x1f08, h1 + 0x1f48), above the modelled stack [h1 + 0x200, h1 + 0x
 displacement in [0x1f00, 0x2000); the only stores above a handler's r1_0 are those two homes. So
 [h1 + 0x1f00, h1 + 0x2000), the top of the thread's 8 KB block, is used by nothing but these homes:
 thread-private, as the stack is.
-**Design.**
-1. `StackR` and `InStack` (`platform/Hv.dfy`) cover [h1 + 0x200, h1 + 0x2000): the thread's own
-   memory. Rely: other threads leave it alone (they use their own h1, the census). Guarantee: the
-   thread may store there. Kept: a callee keeps it outside its holes (no callee writes there).
-2. The contract Handler gets `hole2 RealAddr(r1 + 0x10), 0x40` (the homes of r3-r10), so a
-   handler may write them and the dispatcher reads nothing there.
-3. The dispatcher's hole (`specs/syscall.pcvs`) grows to [h1 + 0x200, h1 + 0x2000), to contain the
-   handler's second hole.
-Nothing else changes: the bounds `r1 - h1 <= 0x1f00` of the contracts bound r1, not the range.
-SPEC §3.1 gets the census as the source of the wider stack.
+**Design.** `InStack` (`platform/Hv.dfy`), where a thread may store of its own memory
+(`FreeStoreT`), covers [h1 + 0x200, h1 + 0x2000); `StackR`, the stack the Rely and `Kept` keep,
+stays [h1 + 0x200, h1 + 0x1f00). The top of the block is then writable by its thread and kept by
+nobody: no hole needs to cover it (`InHole` constrains only `StackR`), the Env may change it, and a
+value stored there is not known after the next Env step. Sound because nobody needs it: the census
+shows no reads there but the two handlers' own homes. Other threads are unaffected: their `StackR`
+lies in their own blocks (h1 = 0x6a_01f6_0000 + 0x2000 t, SOFTWARE.md). No pcvr change; the handler
+contract and the dispatcher's hole stay.
 
 ### 15. `keep`: a frame cell in memory whose value a routine reads again much later (design)
 **Problem.** 0x36 copies the kernel's 0x80-byte header into its frame (memcpy, so the cells are a

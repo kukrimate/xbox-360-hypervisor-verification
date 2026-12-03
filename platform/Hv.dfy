@@ -27,7 +27,10 @@ predicate Boot(a: bv64) {
 
 predicate ValidH1(h1: bv64) { h1 & !0xe000 == 0x6a_01f6_0000 }
 
-predicate InStack(h1: bv64, a: bv64) { (a - (h1 | 0x100_0000_0000) - 0x200) < 0x1d00 }
+// where this thread may store of its own memory: its stack [h1 + 0x200, h1 + 0x1f00) and the top of
+// its 8 KB block [h1 + 0x1f00, h1 + 0x2000), where only the handlers' parameter homes lie (census
+// 2026-12-03, doc/pcvr-design.md §14). The top is not StackR: nothing keeps it, nobody relies on it
+predicate InStack(h1: bv64, a: bv64) { (a - (h1 | 0x100_0000_0000) - 0x200) < 0x1e00 }
 // stackRanges h1 as an inRanges test (lo <= a < hi)
 predicate StackR(h1: bv64, a: bv64) {
   InR(a, (h1 | 0x100_0000_0000) + 0x200, (h1 | 0x100_0000_0000) + 0x1f00)

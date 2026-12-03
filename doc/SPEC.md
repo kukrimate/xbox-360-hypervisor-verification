@@ -326,7 +326,10 @@ The per-instruction checks in the generated code:
   (`StoreT`), and inside the routine's hole. `StoreT` allows:
   - `FreeStore`: S, the sibling-lock words, raw and crypted memory and the SoC allow-list, which
     hold no invariant;
-  - the thread's own stack;
+  - the thread's own stack, and the top of its 8 KB block [h1 + 0x1f00, h1 + 0x2000) above it,
+    where only two handlers' parameter homes lie (0x36 `0x4304`, 0x22 `0x937c`; census of every
+    access, 2026-12-03, doc/pcvr-design.md §14): writable by its thread, kept by nobody (not in
+    `StackR`, so no Rely or `Kept` keeps it and nothing may assume a value stored there);
   - a lock word at the acquire's `stwcx.` and the release's store;
   - the cells protected by a lock the thread holds.
 
@@ -468,13 +471,17 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   `specs/exvault.pcvs`): 0x4e (`0x6240`: the memset `0x628c`), 0x51 (`0x6498`: `0x65ac`,
   `0x65b8`, `0x65c0`; the slot's offset and size from the image's tables, left arbitrary) and 0x4f
   (`0x62c0`, load: the memcpy `0x6354`, the open `0x635c` in place, the memset `0x637c`).
+- FAILS, only at its write into a key slot (the key area's slots are written with no lock, §5.5;
+  `specs/keys.pcvs`): 0x33 (`0x7db0`, generate a random key: the RNG call `0x7e74` over the slot).
+  Its callee `0x73c0` (`KeyScan`: the key ids' slots scanned, then `Flags`) and `0x7310`
+  (`KeyFlags`: `Flags` by tail calls) verify.
 - VERIFIED: 0x50 (`0x63c0`, save the vault: it writes only the kernel's buffer, through its crypted
   view, and its own stack; what it reveals is FINDINGS D14, outside G3/G4), and the routines of the
   blobs (`specs/kbuf.pcvs`): the kernel buffer's crypted view `0x3280` (`KPage`: RNG, then
   `LineCopy`) and its copy back `0x3358` (`KPageOut`, a tail call), `0x398` (`RmiSet`), the seals
   `0x36a8` (`Seal`, 0x4000 bytes) and `0x6828` (`SetSeal`, 0x400) and the opens `0x3760` (`Open`)
   and `0x6760` (`SetOpen`), each for a `BufOK` blob, and `0x2b70` (`SetBump`, loads only).
-- ASSUMED (the dispatcher's result depends on them): the other 53 distinct targets of the table.
+- ASSUMED (the dispatcher's result depends on them): the other 52 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
   0x6b and others (stores into the key area at 0x76_01ee_0000 through the pointers
   boot writes at r2 + 0x1_63c0..0x1_6660, §5.5: the census finds most of it written with no lock, an
@@ -482,8 +489,7 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   proven as is: its RSA output length comes from key[0], FINDINGS D12), and 0x4e (zeroes 0x4000
   bytes of it); the DVD family 0x2a-0x2e (a contract for the conditional acquire `0x25970`, and the
   crypto routines they call); the routine `0x3830` that several handlers call (writes through the
-  boot-fact pointer, RA 0x164_01f1_8610, under the lock `0x665c`: now verified as `Flags`); 0x33 (passes
-  the key area to `0x4_0002_0060`); 0x13, 0x1c and 0x4b (write PTEs: J is checked at each such store
+  boot-fact pointer, RA 0x164_01f1_8610, under the lock `0x665c`: now verified as `Flags`); 0x13, 0x1c and 0x4b (write PTEs: J is checked at each such store
   since §10, but their values depend on the PTE they rewrite, so they need the paging lock's monitor
   invariants, §4.3-4.4, e.g. that every PTE in [D.lo, D.hi] has selector 0 or 3 before 0x13 sets its
   valid bit); 0x73 jumps (`bctr`) to an address it loads from a table whose pointer is at r2 +
