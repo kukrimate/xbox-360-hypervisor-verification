@@ -40,6 +40,10 @@ def main():
     ut = subprocess.run(["cargo", "test", "--release", "--offline", "-q"], cwd=os.path.join(H, "pcvr"), capture_output=True, text=True)
     if ut.returncode:
         print(ut.stdout + ut.stderr); return 1
+    # `cargo test` need not rebuild the binary: build it, so the translation is the current code's
+    bd = subprocess.run(["cargo", "build", "--release", "--offline", "-q"], cwd=os.path.join(H, "pcvr"), capture_output=True, text=True)
+    if bd.returncode:
+        print(bd.stdout + bd.stderr); return 1
     tr = subprocess.run([os.path.join(H, "pcvr/target/release/pcvr"), "--difftest", "1000", "-o", OUT] +
                         [os.path.join(H, "specs", s + ".pcvs") for s in SPECS], capture_output=True, text=True)
     if tr.returncode:
