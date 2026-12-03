@@ -106,6 +106,24 @@ Goals, for every reachable state and every thread:
     0x100), in its global state r2 + 0x1_6980..0x1_6a82 under its own lock 0x6a90 (taken and
     released inside), and in the 0x70 bytes below r1 (read 2026-12-03, the crypto footprint
     census); buf in the caller's frame. Called by 0x1f (its random ID).
+  - HMAC-SHA-1 (far `0x23060`) through `0xb458` (`HmacSha`): stores only min(len, 0x14) bytes
+    of the MAC to out (out and len are its stack arguments at r1 + 0x50, r1 + 0x5c, `stackargs`)
+    and the 0x4c0 bytes below r1 (read 2026-12-03); out of free memory below 2^40. Called by 0x3c;
+  - DES (far `0x21270`, `0x21710`, `0x21968`, `0x21c08`) and two-key 3DES (far `0x217c0`,
+    `0x21840`, `0x21bc8`) through `0xb428`, `0xb420`, `0xb430`, `0xb438`, `0xb410`, `0xb408`,
+    `0xb418` (`DesBlock`, `DesCbc`, `DesKey`, `DesParity`, `Des3Block`, `Des3Cbc`, `Des3Key`):
+    a footprint census of 2026-12-03 read all of them: no global stores, no locks, no SPR write
+    but CTR, loops bounded by a constant or by the length's low word >> 3, input read before
+    output (in place is safe). Each stores only its output (8 bytes per block, from out), the CBC
+    IV (8 bytes, written back always), the schedule or key it builds, and its stack (0x88, 0x128,
+    0x80, none, 0xe8, 0x138, 0xf0 bytes below r1). Buffers in the caller's frame are a second
+    hole (`hole2`, doc/pcvr-design.md §11), kernel buffers free memory below 2^40. AesBlock's
+    output likewise has its own hole since §11. Called by 0x3e and 0x3f;
+  - AES-128-CBC (far `0x20128`) through `0xb370` (`AesCbc`): stores only 16·(len >> 4) bytes from
+    out, the 16-byte IV (written back) and the 0x150 bytes below r1 (read 2026-12-03, the crypto
+    footprint census); out free memory off the stack (`KFree`: bit 63 set, at most 2^32 bytes,
+    `RangeFree`, not this thread's stack), the IV free memory below 2^40. AesBlock's output may
+    likewise be `KFree`. Called by 0x3d.
 - **A12 proof checking** *(user)*: Dafny 4.11.0, its Boogie, and Z3 4.12.1 as that release bundles
   it (`setup.sh` pins the release by its hash). `run.sh` runs Z3 with `smt.case_split=1` and
   `smt.relevancy=1`. Also trusted:
@@ -129,7 +147,11 @@ Goals, for every reachable state and every thread:
   interrupt: LPCR[RMI] and HID6[RMSC] are such that the HV's real-mode accesses are not
   caching-inhibited, so an aligned integer load or store raises none (an aligned access raises one
   only in caching-inhibited storage, Handbook §4.2.8.2, §9.5.8; the values at runtime are not
-  known to the project); (b) no data address compare (ACCR) match occurs while the HV runs.
+  known to the project); (b) no data address compare (ACCR) match occurs while the HV runs. hv.bin
+  writes LPCR[RMI] in one place, `0x384` (0x3d): it clears it around the AES of buffers whose real
+  address has bit 40 and sets it to 1 afterwards, so 1 is likely its steady value; whether that
+  agrees with (a) is a question to the user (2026-12-03). The `Handler` contract lets a handler
+  change LPCR bit 62 only.
 - **A15 the translator** (`pcvr/`, [pcvr-design.md](pcvr-design.md)): if the Dafny method pcvr
   generates for a routine verifies, the routine satisfies its spec.
   - **What is trusted:**
@@ -345,7 +367,7 @@ thread's rely (`Env`):
 dispatcher's state at the handler (r1, r2 and LR as the dispatcher sets them, r13 = HSPRG0, no lock
 held, the boot facts). It must return to `0xb5c` with r1, r13 and LR unchanged, no lock held,
 memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
-- VERIFIED (53 syscalls, 51 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
+- VERIFIED (56 syscalls, 54 distinct handlers; `specs/getversion.pcvs`, `handlers.pcvs`,
   `farstubs.pcvs`, `farlocks.pcvs`, with the shared routines of `helpers.pcvs`):
   - 0x00 (HvxGetVersion), 0x03, 0x06, 0x07, 0x0a, 0x0e, 0x31, 0x32, 0x53, 0x58, 0x5a, 0x5c, 0x77:
     no calls;
@@ -400,24 +422,36 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
     by AesKey and AesBlock, A11), then HMAC-SHA-1 (`HmacSha`, A11) over up to three kernel ranges,
     the MAC to the kernel's buffer (KBuf) passed on the stack. Uses doc/pcvr-design.md §11 (two
     holes, live slots) and `stackargs`. The key copies take no lock (FINDINGS D9).
+  - 0x3e and 0x3f (two-key 3DES and DES, ECB or CBC): the key as 0x3c (0x3e extends it to 24
+    bytes with bytes 0-7 again, and asks privilege 8 for key 0x1b, `Priv`), odd parity and the
+    schedules in the frame, then the cipher over the kernel's buffers (KBuf, the length's low word
+    a multiple of 8). The DES routines are assumed (A11) from a footprint census (no global
+    stores, no locks, bounded loops, in-place safe).
+  - 0x3d (AES-128, ECB or CBC): the key as 0x3c (privilege 8 for key 0x1b), the length's low
+    nibble 0; under the paging lock 0x6920 its input and output are translated by `0x2a18`
+    (`XBuf`, verified: a kernel address below 0x2000_0000 as KBuf; one in 0x8000_0000-0x9fff_ffff
+    through its page's PTE, read twice by `0x29838` and combined, and J of that PTE puts the page in
+    free memory; the range must lie inside that one 64 KB page). LPCR[RMI] is cleared around the
+    cipher when a buffer's real address has bit 40 (`0x384`, `Rmi`, verified) and set after it
+    (A14). Output: block by block (AesBlock) or AES-CBC (`AesCbc`, A11) with the IV a kernel buffer
+    (KBuf). The PTE reads rely on the paging lock keeping PTE cells (§5.5).
 - FAILS: 0x5d (HvxSetProtectedFlag, `0x6dd8`), at the store `0x6e1c` only (FINDINGS.md D5, the
   protected word written before the lock is taken). The rest of the handler verifies, including the
   stores under the lock at `0x62c4` and the boot-fact pointer (RA 0x102_0001_62d0).
-- ASSUMED (the dispatcher's result depends on them): the other 66 distinct targets of the table.
+- ASSUMED (the dispatcher's result depends on them): the other 63 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
-  0x3d-0x3f (the key fetch as 0x3c; DES, 3DES and AES-CBC by far crypto routines that need
-  assumed contracts, A11; 0x3d also translates its buffers by `0x2a18` and toggles an LPCR bit
-  by `0x384` under the paging lock); 0x57, 0x59, 0x5b, 0x6a-0x6c and others (stores
-  into the key area at 0x76_01ee_0000 through the pointers boot writes at r2 + 0x1_63c0..0x1_6660,
-  §5.5: the census finds most of it written with no lock, an open policy question; the key table
-  is under 0x6668, and 0x6b needs crypto contracts and cannot be proven as is: its RSA output length comes from key[0], FINDINGS D12), and 0x4e (zeroes 0x4000 bytes of it); the DVD family 0x2a-0x2e (a contract for the conditional acquire `0x25970`, and the crypto routines
-  they call); the routine `0x3830` that several handlers call (writes through the boot-fact
-  pointer, RA 0x164_01f1_8610, under the lock `0x665c`, not listed either); 0x33 (passes the key area to `0x4_0002_0060`);
-  0x13, 0x1c and 0x4b (write PTEs: J is checked at each such store since §10, but their values
-  depend on the PTE they rewrite, so they need the paging lock's monitor invariants, §4.3-4.4,
-  e.g. that every PTE in [D.lo, D.hi] has selector 0 or 3 before 0x13 sets its valid bit); 0x73
-  jumps (`bctr`) to an address it loads from a table whose pointer is at r2 + 0x1_6ad8, set at run
-  time: it needs a fact about that table first.
+  0x57, 0x59, 0x5b, 0x6b and others (stores into the key area at 0x76_01ee_0000 through the pointers
+  boot writes at r2 + 0x1_63c0..0x1_6660, §5.5: the census finds most of it written with no lock, an
+  open policy question; the key table is under 0x6668, and 0x6b needs crypto contracts and cannot be
+  proven as is: its RSA output length comes from key[0], FINDINGS D12), and 0x4e (zeroes 0x4000
+  bytes of it); the DVD family 0x2a-0x2e (a contract for the conditional acquire `0x25970`, and the
+  crypto routines they call); the routine `0x3830` that several handlers call (writes through the
+  boot-fact pointer, RA 0x164_01f1_8610, under the lock `0x665c`, not listed either); 0x33 (passes
+  the key area to `0x4_0002_0060`); 0x13, 0x1c and 0x4b (write PTEs: J is checked at each such store
+  since §10, but their values depend on the PTE they rewrite, so they need the paging lock's monitor
+  invariants, §4.3-4.4, e.g. that every PTE in [D.lo, D.hi] has selector 0 or 3 before 0x13 sets its
+  valid bit); 0x73 jumps (`bctr`) to an address it loads from a table whose pointer is at r2 +
+  0x1_6ad8, set at run time: it needs a fact about that table first.
 
 #### Results of the Lean development (branch `lean`, to redo in Dafny)
 The text below is that branch's §5.4, unchanged. Its names (`hv.rely`, `Refill.refill`, `Hv/*.lean`)
@@ -560,6 +594,26 @@ doc/pcvr-design.md §10), and D.lo/D.hi wait for the monitor invariants.
 | 0x102_0001_000c-0x0020 | 0x6e50 (0x2000) | the DVD state written with 0x1_6e10/0x1_6e14 (already cells of 0x6e50) by `0x25138` and `0x25a18`, under 0x6e50 (taken directly, or kept by the conditional acquire `0x25970`); the one unlocked writer `0x26828` has no caller (initialisation). Added 2026-12-03 for 0x2f. |
 | 0x102_0001_66b4, 0x102_0001_66ec (bytes) | 0x6920 (0x80) | D+0x34 of the two region descriptors (§4.3 calls them monitor invariants of the paging lock 0x6920; JD/JA do not constrain +0x34); the only writer, `0x2a0fc` (0x1b), holds 0x6920. Added 2026-12-03 for 0x1b. |
 | 0x102_0001_0338-0x0340, 0x102_0001_0348-0x0350 (the A words of the two user contexts) | 0x62c0 (0x1) | the PTE/context census (2026-12-03, every access to r2 + 0x1_0130..0x1_0350, by an r2-offset scan and the two accessors `0x5d8`/`0x5ec`): written only by 0x1f (`0x31e58`, `0x31e64`) and 0x20 (`0x31ed8`, `0x31edc`), both under 0x62c0; read without the lock by the user-mode refill (`0x1390`). The roots and SLB tables beside them are value-checked (JR, JS). Added 2026-12-03 for 0x1f, 0x20. |
+
+Rely-only cells (2026-12-03, for 0x3d): the PTE table, RA [0x168_01f5_0000, +0x8000), is in
+`OwnedR` for the paging lock 0x6920 (0x80): while a thread holds 0x6920, no other thread writes a
+PTE. It is not an `OwnedCell`: a thread's own PTE stores stay value-checked (`StoreV`, J). Evidence,
+the PTE census (`tests/ptecensus.py`, each finding then read): a PTE address is formed only by the
+helpers `0x2d8` (the table's base) and `0x57c` (a page's entry) or loaded from a region descriptor
+(r2 + 0x1_6680, §4.3). Of the functions doing so, the 19 that store take 0x6920 and store only
+between its acquire and release (program order); the unlocked ones are `0x2dd8` (fills PTE[0, 0x40))
+and `0x22f8` (its `0xee4` rewrites each byte of 64 KB from the table's base with the value just
+read, then `dcbst`), both reached only from the one-time init `0x3100`, which `0x1958` calls on
+thread 0 during boot (`beql 0x364`, r21 = 0), and the boot code's own stores at `0x19ac`-`0x19f0`.
+`0xe14`, called unlocked by `0x3280` and `0x33d8`, copies a page to the page a PTE maps, never to
+the table (J excludes a mapping of it: selector 1 with w = 0x68). `0x29760` writes the NIB table
+(base + 0x8000, `0x5a8`), outside this range. The census is linear and heuristic: PTE pointers
+kept elsewhere in memory, or stores on paths outside the acquire-release order, are not seen.
+Needed by `0x29838`, which reads one PTE twice and combines the two reads (with an unlocked writer
+the result could mix two entries). The refill handlers read PTEs without the lock (reads are
+unaffected). Still to check: the lock discipline of `0x29838`'s other callers (`0x29968`,
+`0x29be8`, `0x2afe0`, `0x2bf60`, `0x2c068`, `0x2c300`, `0x2c4a0`; `0x2a7d0` holds 0x6920), their
+own proofs' matter.
 
 Not added, with the reason:
 - r2 + 0x1_0130 and 0x1_0330 (written by 0x20 under 0x62c0): 0x1_0330/0x1_0340 are JR's roots

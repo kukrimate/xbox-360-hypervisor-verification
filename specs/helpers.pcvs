@@ -67,3 +67,11 @@ routine CtxOf @ 0x5ec
   range 0x5ec 0x5fc
   modifies r3 r4
   ensures  r3 == r2_0 + 0x1_0330 + 0x10 * (r3_0 & 1) && r4 == r2_0 + 0x1_0330
+
+# 0x384: if bit 40 of r4 | r5 is set (a real address of the HV's cached range, as 0x2a18 can
+# return), LPCR bit 62 (value 0x2) := r3 & 1, then a local TLB invalidation (tlbiel, sync, isync:
+# no effect on memory, A1). Every other LPCR bit is kept.
+routine Rmi @ 0x384
+  range 0x384 0x3c0
+  modifies r3 r4 LPCR crall
+  ensures  (LPCR ^ LPCR_0) & !0x2 == 0

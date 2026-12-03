@@ -29,6 +29,9 @@ pub struct Routine {
     pub hole: Option<(String, String)>,
     /// an assumed contract's second hole (`hole2 LO, LEN`, doc/pcvr-design.md §11)
     pub hole2: Option<(String, String)>,
+    /// `loadfacts`: frame stores state the value they store (StoreLoad, StoreLoadFrame), for a
+    /// routine that reads memory again across them (as a `stackargs` caller does)
+    pub loadfacts: bool,
     pub frame: Option<String>,
     pub saves: Vec<String>,
     pub writes: Option<(String, String)>,
@@ -175,6 +178,7 @@ pub fn parse(path: &str) -> Res<Vec<Routine>> {
             "ensures" => r.ensures.push(rest.to_string()),
             "hole" => r.hole = Some(pair(rest)?),
             "hole2" => r.hole2 = Some(pair(rest)?),
+            "loadfacts" => r.loadfacts = true,
             "frame" => {
                 r.frame = Some(rest.to_string());
                 r.hole = Some((format!("RealAddr(r1 - {rest})"), rest.to_string()));

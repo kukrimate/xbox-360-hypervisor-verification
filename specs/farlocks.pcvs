@@ -354,7 +354,7 @@ loop 0x31ee0   # the SLB table: entry r11, r10 = 0x20 - r11 left
 
 # 0xb100 (far stub, li r11,0x28 -> far 0x2afb8): r3 = 1 iff the word at r2 + 0x1_6940 + 4·r3 is
 # nonzero ("a loaded image holds privilege r3"; the table is filled at image load, FINDINGS D12).
-# Through the stub: needs the far-call table (its own copies of Handler's, FarPtrP/FarTabP).
+# Through the stub: needs the far-call table (FarPtr/FarTab, Handler's; one definition, Tables.dfy).
 routine Priv @ 0xb100
   range 0xb100 0xb104
   range 0x77c 0x784
@@ -363,11 +363,11 @@ routine Priv @ 0xb100
   jumps 0x7d4 0x2afb8
   modifies r3 r10 r11 r12 CTR crall
   requires r3 <= 0xb
-  table    FarPtrP 0x80 1
-  table    FarTabP 0xae80 0x8c
-  requires FarPtrP(mem) && FarTabP(mem)
-  hint 0x77c { FarPtrPKept(h1, 0, 0, mem_0, mem); reveal FarPtrP(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
-  hint 0x780 { FarTabPKept(h1, 0, 0, mem_0, mem); reveal FarTabP(); reveal Load; assert Load(mem, RealAddr(0xaea8), 4) == 0x2afb8; }
+  table    FarPtr 0x80 1
+  table    FarTab 0xae80 0x8c
+  requires FarPtr(mem) && FarTab(mem)
+  hint 0x77c { FarPtrKept(h1, 0, 0, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, 0, 0, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaea8), 4) == 0x2afb8; }
   reveal RealAddr
 
 # 0x1f (HvxCreateUserMode): stub 0xb188 (K = 0x6c) -> far 0x31c70. Under 0x62c0, for context c =
@@ -393,7 +393,7 @@ routine H1f @ 0xb188
   vstore 0x31e44 0x31e60
   hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
   hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaeec), 4) == 0x31c70; }
-  hint 0x31cb4 { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal FarPtrP(); reveal FarTab(); reveal FarTabP(); assert FarPtrP(mem) && FarTabP(mem); }
+  hint 0x31cb4 { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
   hint 0x31dec { StoreFacts(mem, RealAddr(r6), 8, 8, r3); }
   hint 0x31e0c { StoreFacts(mem, RealAddr(r29 + r3), 8, 8, r11); }
   # the build loop, step by step: the entries so far, kept across each store (StoreFacts) and step
@@ -427,3 +427,161 @@ loop 0x31e3c   # the 32 entries to SLB table c: CTR left
   invariant 1 <= CTR && CTR <= 0x20 && r11 == r1_0 - 0x150 + 8 * (0x20 - CTR) && r10 == r27 + 8 * (0x20 - CTR)
   invariant forall j: bv64 :: j < 0x20 ==> Rd8(mem, RealAddr(r1_0 - 0x150 + 8 * j) + 6) >> 4 == (j & 0xf) as bv8
   ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_62c0))
+
+# 0x3e (HvxKeysDes2Cbc): as 0x3f with two-key 3DES: the 16-byte key r3 >> 32 (0x5348, inlined)
+# extended to 24 bytes in its frame (bytes 0-7 copied to 16-23, 0x583c-0x5850), odd parity
+# (DesParity) and the three schedules (Des3Key); key 0x1b needs privilege 8 (Priv); ECB
+# (Des3Block) or CBC (Des3Cbc) over the kernel's buffers (KBuf). A11 for the crypto routines.
+routine H3e @ 0x5778
+  range 0x5778 0x58e0
+  range 0xa848 0xa870
+  inline 0xa7f8 0xa81c 0x5780
+  inline 0x5348 0x5510 0x57c8
+  implements Handler
+  calls Check204 KBuf AesKey AesBlock Priv DesParity Des3Key Des3Block Des3Cbc
+  frame 0x400   # its frame (0x240) and 0x5348's (0x1c0)
+  buffer -0x70 0x18
+  buffer -0x1f0 0x180
+  buffer -0x3b0 0x160
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR
+  hint 0x5438 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); assert Load(mem, RealAddr(r10 + 0x63c0), 8) == 0x76_01ee_0000; }
+  hint 0x5498 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); assert Load(mem, RealAddr(r10 + 0x6630), 8) == 0x76_01ee_fd80; }
+  hint 0x57e0 { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x5884 { reveal RangeFree(); assert RangeFree(h1, r29, 8); }
+  hint 0x58cc { reveal RangeFree(); assert RangeFree(h1, r29, r31 & 0xffff_fff8) && RangeFree(h1, r7, 8); }
+loop 0x53c8   # the id 0 key from the kernel into the frame: CTR bytes left
+  invariant r1 == r1_0 - 0x400 && 1 <= CTR && CTR <= 0x10 && r10 == r1_0 - 0x70 + 0x10 - CTR
+  invariant r11 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r11 & 0x3fff_ffff) + CTR <= 0x2000_0000
+loop 0x54d4   # a stored key into the frame: CTR bytes left
+  invariant r1 == r1_0 - 0x400 && 1 <= CTR && CTR <= 0x10 && r11 == r1_0 - 0x70 + 0x10 - CTR
+  invariant r10 - 0x76_01ee_0000 <= 0x2_0000 - CTR || r10 - 0x2_0001_0000 <= 0x1_0000 - CTR
+loop 0x5894   # ECB: r31 blocks left, the output r29 in the kernel's checked range
+  invariant r1 == r1_0 - 0x240 && r31 <= 0x1fff_ffff
+  invariant r29 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r29 & 0x3fff_ffff) + 8 * r31 <= 0x2000_0000
+
+# 0x2a18 (0x3d's buffer translation): a kernel address in [0x4_0000, 0x2000_0000) as KBuf maps it;
+# one in [0x8000_0000, 0xa000_0000) through its PTE (far 0x2afe0 by the stub 0xb108): the range in
+# one 64 KB page, the entry valid (0x8) and writable (0x1 clear), the result RA = the entry's
+# (sel, w, page) | the page offset, with bit 63. Under the paging lock the entry is read twice
+# (0x29864, 0x298b0) and the same both times (the PTE rely, OwnedR); J then puts it in free memory.
+routine XBuf @ 0x2a18
+  range 0x2a18 0x2a78
+  range 0xb108 0xb10c
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x2afe0 0x2b09c
+  jumps 0x7d4 0x2afe0
+  inline 0x29838 0x298e0 0x2b040
+  inline 0x297f0 0x29834 0x2988c
+  inline 0xa808 0xa81c 0x29840
+  inline 0xa858 0xa870 0x2b040
+  inline 0x57c 0x5a4 0x29858
+  inline 0x5a8 0x5bc 0x29808
+  stops 0x218
+  loadfacts
+  frame 0x150   # 0x2afe0's frame (0x70) and the inlined callees' (0x80, 0x60)
+  havoc 0x29814
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall r2Save
+  saves    r1 r28 r29 r30 r31 LR   # 0xa808 and 0xa858 (inlined) save and restore them
+  requires 0x350 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6920)) != 0
+  table    FarPtr 0x80 1
+  table    FarTab 0xae80 0x8c
+  requires FarPtr(mem) && FarTab(mem)
+  ensures  KFree(h1, r3, r4_0 & 0xffff_ffff)
+  hint 0x77c { FarPtrKept(h1, RealAddr(r1_0 - 0x150), 0x150, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(r1_0 - 0x150), 0x150, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaeac), 4) == 0x2afe0; }
+  # 0x57c's result: 0 or the entry's address in the PTE table
+  hint 0x5a4 { assert r3 & !0x7ffc == 0x68_01f5_0000; PteAt(r3); }
+  hint 0x29858 { assert r3 == 0 || r3 & !0x7ffc == 0x68_01f5_0000; }
+  # the entry read at 0x29864: J; kept to the second read at 0x298b0 (the PTE rely, under 0x6920)
+  hint 0x29868 { reveal J(); reveal Load; assert J(mem); assert r29 & !0x7ffc == 0x68_01f5_0000; PteAt(r29); assert Jpte(Load(mem_pre, RealAddr(r29), 4) as bv32); reveal VOK, Jpte; assert VOK(r11); PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x2986c { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29870 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29874 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29878 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x2987c { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29880 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29884 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29888 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x297f0 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x297f4 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x297f8 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x297fc { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29800 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29804 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x5a8 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x5ac { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x5b0 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x5b4 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x5b8 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x5bc { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29808 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x2980c { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29810 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29814 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29818 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x2981c { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29820 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29824 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29828 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x2982c { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29830 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29834 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x2988c { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x29890 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x298a4 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x298a8 { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x298ac { PteKept(h1, own, mem_pre, mem, r29); }
+  hint 0x298b0 { PteKept(h1, own, mem_pre, mem, r29); }
+  # the result: KBuf's form (0x2a40-0x2a74), or the entry's page (0x2b068-0x2b080)
+  # 0x29838's result (the slot at r1_0 - 0x20): an entry J allows (VOK) on every path
+  # the slot's values: the entry (0x29874), it with 0x297f0's nibble and the second read's valid
+  # bit (0x298c0; the same entry, PteKept), that with bits 31:20 cleared (0x298d8), or 0
+  hint 0x29878 { reveal VOK, Jpte, InK; assert VOK(sl_m20); }
+  hint 0x298c4 { reveal VOK, Jpte, InK; assert VOK(sl_m20); }
+  hint 0x298dc { reveal VOK, Jpte, InK; assert VOK(sl_m20); }
+  hint 0x2989c { reveal VOK, Jpte, InK; assert VOK(sl_m20); }
+  hint 0x2b040 { assert VOK(sl_m20); }
+  hint 0x2a74 { KBufKFree(h1, r3_0, r4_0 & 0xffff_ffff); }
+  hint 0x2b084 { assert (r3_0 & 0xffff) + (r4_0 & 0xffff_ffff) <= 0x1_0000; PteKFree(h1, sl_m20, r3_0, r4_0 & 0xffff_ffff); }
+  reveal RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, LockWord, OwnedCell, LockBit
+
+
+# 0x3d (HvxKeysAesCbc): the key r3 >> 32 (0x5348, inlined, as 0x3c) into its frame (key 0x1b
+# needs privilege 8, Priv); low32(r7) a multiple of 16; under the paging lock 0x6920: the kernel's
+# in r6 and out r8 translated by 0x2a18 (XBuf: free memory off the stack, through the PTE for
+# 0x8000_0000-0x9fff_ffff), LPCR bit 62 cleared around the crypto and set after it (0x384, Rmi),
+# AES-128 (AesKey into its frame) ECB block by block (AesBlock) for mode r10 = 0 or CBC (AesCbc,
+# the IV a kernel buffer, KBuf) for mode 0x10. A11 for the crypto routines.
+routine H3d @ 0x55e0
+  range 0x55e0 0x5774
+  range 0xa844 0xa870
+  inline 0xa7f4 0xa81c 0x55e8
+  inline 0x5348 0x5510 0x5630
+  implements Handler
+  calls Check204 KBuf AesKey AesBlock Priv Lock Release XBuf Rmi AesCbc
+  frame 0x3e0   # its frame (0x220) and 0x5348's (0x1c0)
+  buffer -0x70 0x10
+  buffer -0x1d0 0x160
+  buffer -0x390 0x160
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, LockWord, OwnedCell, LockBit, OwnNext
+  hint 0x5438 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); assert Load(mem, RealAddr(r10 + 0x63c0), 8) == 0x76_01ee_0000; }
+  hint 0x5498 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); assert Load(mem, RealAddr(r10 + 0x6630), 8) == 0x76_01ee_fd80; }
+  hint 0x5648 { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x56a0 { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x56b0 { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x56e0 { KFreeSplit(h1, r30, r7_0 & 0xffff_ffff, 16 * r29); }
+  # the output block: free memory off the stack, so AesBlock's second hole is empty (bit 63)
+  hint 0x56f4 { KFreeSplit(h1, r30, 16 * r29, 0x10); reveal KFree; assert r30 >> 63 == 1; }
+  hint 0x5748 { reveal RangeFree(); assert RangeFree(h1, r7, 0x10); assert r29 & 0xffff_fff0 == r29 & 0xffff_ffff; }
+loop 0x53c8   # the id 0 key from the kernel into the frame: CTR bytes left
+  invariant r1 == r1_0 - 0x3e0 && 1 <= CTR && CTR <= 0x10 && r10 == r1_0 - 0x70 + 0x10 - CTR
+  invariant r11 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r11 & 0x3fff_ffff) + CTR <= 0x2000_0000
+loop 0x54d4   # a stored key into the frame: CTR bytes left
+  invariant r1 == r1_0 - 0x3e0 && 1 <= CTR && CTR <= 0x10 && r11 == r1_0 - 0x70 + 0x10 - CTR
+  invariant r10 - 0x76_01ee_0000 <= 0x2_0000 - CTR || r10 - 0x2_0001_0000 <= 0x1_0000 - CTR
+loop 0x5704   # ECB: r29 blocks left, the output r30 free memory off the stack
+  invariant r1 == r1_0 - 0x220 && r29 <= 0x0fff_ffff && r24 == r2_0 + 0x1_6920
+  invariant KFree(h1, r30, 16 * r29)
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6920))

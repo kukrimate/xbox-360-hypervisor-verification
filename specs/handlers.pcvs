@@ -272,3 +272,33 @@ loop 0x53c8   # the id 0 key from the kernel into the frame: CTR bytes left
 loop 0x54d4   # a stored key into the frame: CTR bytes left
   invariant r1 == r1_0 - 0x270 && 1 <= CTR && CTR <= 0x10 && r11 == r1_0 - 0x50 + 0x10 - CTR
   invariant r10 - 0x76_01ee_0000 <= 0x2_0000 - CTR || r10 - 0x2_0001_0000 <= 0x1_0000 - CTR
+
+# 0x3f (HvxKeysDesCbc): the key r3 >> 32 (0x5348, inlined, as 0x3c) into its frame, odd parity
+# (DesParity) and the schedule (DesKey) in its frame, then DES over the kernel's buffers (KBuf,
+# low32(r7) a multiple of 8): ECB block by block (DesBlock) for mode r10 = 0, CBC (DesCbc, the IV
+# a kernel buffer) for mode 8. A11 for the crypto routines.
+routine H3f @ 0x58e8
+  range 0x58e8 0x5a1c
+  range 0xa84c 0xa870
+  inline 0xa7fc 0xa81c 0x58f0
+  inline 0x5348 0x5510 0x5938
+  implements Handler
+  calls Check204 KBuf AesKey AesBlock DesParity DesKey DesBlock DesCbc
+  frame 0x2f0   # its frame (0x130) and 0x5348's (0x1c0)
+  buffer -0x60 0x10
+  buffer -0xe0 0x80
+  buffer -0x2a0 0x160
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR
+  hint 0x5438 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); assert Load(mem, RealAddr(r10 + 0x63c0), 8) == 0x76_01ee_0000; }
+  hint 0x5498 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); assert Load(mem, RealAddr(r10 + 0x6630), 8) == 0x76_01ee_fd80; }
+  hint 0x59c0 { reveal RangeFree(); assert RangeFree(h1, r29, 8); }
+  hint 0x5a08 { reveal RangeFree(); assert RangeFree(h1, r29, r31 & 0xffff_fff8) && RangeFree(h1, r7, 8); }
+loop 0x53c8   # the id 0 key from the kernel into the frame: CTR bytes left
+  invariant r1 == r1_0 - 0x2f0 && 1 <= CTR && CTR <= 0x10 && r10 == r1_0 - 0x60 + 0x10 - CTR
+  invariant r11 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r11 & 0x3fff_ffff) + CTR <= 0x2000_0000
+loop 0x54d4   # a stored key into the frame: CTR bytes left
+  invariant r1 == r1_0 - 0x2f0 && 1 <= CTR && CTR <= 0x10 && r11 == r1_0 - 0x60 + 0x10 - CTR
+  invariant r10 - 0x76_01ee_0000 <= 0x2_0000 - CTR || r10 - 0x2_0001_0000 <= 0x1_0000 - CTR
+loop 0x59d0   # ECB: r31 blocks left, the output r29 in the kernel's checked range
+  invariant r1 == r1_0 - 0x130 && r31 <= 0x1fff_ffff
+  invariant r29 & !0x3fff_ffff == 0x8000_0000_0000_0000 && (r29 & 0x3fff_ffff) + 8 * r31 <= 0x2000_0000

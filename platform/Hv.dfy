@@ -91,6 +91,10 @@ predicate OwnedR(o: bv16, a: bv64) {
   (o & 0x20 != 0 && InR(a, 0x102_0001_665c, 0x102_0001_6660)) ||
   (o & 0x40 != 0 && InR(a, 0x102_0001_6668, 0x102_0001_666c)) ||
   (o & 0x80 != 0 && InR(a, 0x102_0001_6920, 0x102_0001_6924)) ||
+  // the PTE table (SPEC §4.2, §5.5): a rely fact only (not OwnedCell, so a plain store never
+  // writes it; this thread's PTE stores are value-checked, StoreV, under the lock); every runtime
+  // writer holds 0x6920 (the PTE census, 2026-12-03)
+  (o & 0x80 != 0 && InR(a, 0x168_01f5_0000, 0x168_01f5_8000)) ||
   (o & 0x100 != 0 && InR(a, 0x102_0001_6978, 0x102_0001_697c)) ||
   (o & 0x200 != 0 && InR(a, 0x102_0001_6a90, 0x102_0001_6a94)) ||
   (o & 0x400 != 0 && InR(a, 0x102_0001_6a98, 0x102_0001_6a9c)) ||
@@ -207,6 +211,21 @@ lemma KeptStackX(h1: bv64, lo: bv64, len: bv64, m: Mem, m': Mem)
 
 lemma KeptRefl(h1: bv64, lo: bv64, len: bv64, m: Mem) ensures Kept(h1, lo, len, m, m)
 { reveal Kept(); }
+
+// a 4-byte load from cells this thread owns is kept by an environment step
+lemma RelyLoadKept(h1: bv64, own: bv16, m: Mem, m': Mem, a: bv64)
+  requires Rely(h1, own, m, m') && OwnedR(own, a) && OwnedR(own, a + 3) && OwnedR(own, a + 1) && OwnedR(own, a + 2)
+  ensures Load(m', a, 4) == Load(m, a, 4)
+{ reveal Rely(); }
+
+// Kept's first half alone: a table lemma (`table`) needs only it, and through Kept each of its
+// bytes would also instantiate the stack half, with h1 symbolic (0x230 bytes: 52 s, this: 10 s)
+opaque ghost predicate KeptSB(m0: Mem, m: Mem) {
+  forall a {:trigger Rd8(m, a)} :: Stable(a) || Boot(a) ==> Rd8(m, a) == Rd8(m0, a)
+}
+lemma KeptKeptSB(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem)
+  requires Kept(h1, lo, len, m0, m) ensures KeptSB(m0, m)
+{ reveal Kept(); reveal KeptSB(); }
 
 lemma KeptEnv(h1: bv64, own: bv16, lo: bv64, len: bv64, m0: Mem, m: Mem, m': Mem)
   requires Kept(h1, lo, len, m0, m) && Rely(h1, own, m, m')
@@ -376,6 +395,67 @@ opaque predicate RangeFree(h1: bv64, d: bv64, n: bv64) {
     (lo >> 40 == 3 && (lo & 0xff_ffff_ffff) + n <= 0x100_0000_0000) ||
     (lo >> 16 == 0x162_001b && (lo & 0xffff) + n <= 0x1_0000) ||
     (lo - base < 0x1d00 && lo - base + n <= 0x1d00)))
+}
+
+// free memory off this thread's stack, as a real-mode address (bit 63 set: a kernel buffer as KBuf
+// or 0x2a18 return it) and at most 4 GB long: any RangeFree case but the stack window
+predicate KFree(h1: bv64, d: bv64, n: bv64) {
+  n == 0 || (d >> 63 == 1 && n <= 0x1_0000_0000 && RangeFree(h1, d, n) && !InStack(h1, RealAddr(d)))
+}
+lemma RealAddrAdd(d: bv64, n: bv64, k: bv64)
+  requires d >> 63 == 1 && n <= 0x1_0000_0000 && d >> 63 == (d + n - 1) >> 63 && (d & 0x3ff_ffff_ffff) + n <= 0x400_0000_0000 && k < n
+  ensures RealAddr(d + k) == RealAddr(d) + k && (d + k) >> 63 == 1
+{
+  assert (d & 0x3ff_ffff_ffff) + k < 0x400_0000_0000;
+  assert (d + k) & 0x3ff_ffff_ffff == (d & 0x3ff_ffff_ffff) + k;
+}
+// an entry's address as 0x57c computes it is a PTE cell (an EA below 2^63: RealAddr adds bit 40)
+lemma PteAt(r: bv64)
+  requires r & !0x7ffc == 0x68_01f5_0000
+  ensures InR(RealAddr(r), 0x168_01f5_0000, 0x168_01f5_7ffd) && PteAddr(RealAddr(r))
+{}
+// a PTE cell is kept across an environment step while the paging lock 0x6920 is held (the PTE
+// rely of OwnedR)
+lemma PteKept(h1: bv64, own: bv16, m: Mem, m': Mem, r: bv64)
+  requires own & 0x80 != 0 && r & !0x7ffc == 0x68_01f5_0000 && Rely(h1, own, m, m')
+  ensures Load(m', RealAddr(r), 4) == Load(m, RealAddr(r), 4)
+{
+  PteAt(r);
+  RelyLoadKept(h1, own, m, m', RealAddr(r));
+}
+// an entry J allows, as a 32-bit word (0x29838's result: its sel, w and page from a PTE)
+predicate VOK(v: bv64) { v <= 0xffff_ffff && Jpte(v as bv32) }
+// the page of a valid such entry, and an offset range inside it, is free memory off the stack
+// (0x2afe0's result: RA[41:16] = v[31:6], bit 63 set)
+lemma PteKFree(h1: bv64, v: bv64, a: bv64, n: bv64)
+  requires ValidH1(h1) && VOK(v) && v & 8 != 0 && n <= 0x1_0000 && (a & 0xffff) + n <= 0x1_0000
+  ensures KFree(h1, ((((v << 10) | (v >> 54)) & 0x3ff_ffff_ffff) & 0xffff_ffff_ffff_0000) | 0x8000_0000_0000_0000 | (a & 0xffff), n)
+{
+  reveal RangeFree();
+  var d := ((((v << 10) | (v >> 54)) & 0x3ff_ffff_ffff) & 0xffff_ffff_ffff_0000) | 0x8000_0000_0000_0000 | (a & 0xffff);
+  assert RealAddr(d) == ((v << 10) & 0x3ff_ffff_0000) | (a & 0xffff);
+}
+// a kernel buffer as KBuf (0x29d8) and 0x2a18 check and return it: [a, a + n) inside
+// [0x4_0000, 0x2000_0000) as 32-bit values, tagged with bit 63
+lemma KBufKFree(h1: bv64, a: bv64, n: bv64)
+  requires ValidH1(h1) && ((a & 0xffff_ffff) - 0x4_0000) & 0xffff_ffff <= 0x1ffb_ffff
+  requires n <= 0xffff_ffff && n <= (0x2000_0000 - a) & 0xffff_ffff
+  ensures KFree(h1, (a & 0xffff_ffff) | 0x8000_0000_0000_0000, n)
+{
+  reveal RangeFree();
+  var d := (a & 0xffff_ffff) | 0x8000_0000_0000_0000;
+  assert RealAddr(d) == a & 0xffff_ffff;
+}
+// a prefix and the rest of such a range are such ranges (a loop over its blocks)
+lemma {:isolate_assertions} KFreeSplit(h1: bv64, d: bv64, n: bv64, k: bv64)
+  requires ValidH1(h1) && KFree(h1, d, n) && k <= n
+  ensures KFree(h1, d, k) && KFree(h1, d + k, n - k)
+{
+  reveal RangeFree();
+  if k != 0 && k != n {
+    RealAddrAdd(d, n, k);
+    RealAddrAdd(d, n, n - 1);
+  }
 }
 
 // the four bytes of an aligned lock word are lock-word bytes

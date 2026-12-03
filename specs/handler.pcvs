@@ -17,6 +17,10 @@ contract Handler
   # only (CBE Handbook §6.3.1.3), in no invariant
   reads    DRSR0 DRMR0 DCIDR0 DRSR1 DRMR1 DCIDR1
   modifies DRSR0 DRMR0 DCIDR0 DRSR1 DRMR1 DCIDR1
+  # LPCR bit 62 (value 0x2): 0x3d writes it through 0x384 around its crypto (cleared, then set);
+  # every other bit, the ones SPEC A5 and A14 rely on (TL, LPES), comes back unchanged
+  modifies LPCR
+  ensures  (LPCR ^ LPCR_0) & !0x2 == 0
   # the stack pointer, the save-page pointer and the return address come back unchanged
   saves    r1 r13 LR
   requires r1 == h1 + 0x1ef8 && r2 == 0x2_0000_0000 && LR == 0xb5c && own == 0

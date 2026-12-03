@@ -51,7 +51,7 @@ def main():
     pt = subprocess.run([os.path.join(H, "run.sh"), os.path.join(H, "tests/PcodeTest.dfy")], capture_output=True, text=True, cwd=os.path.join(H, "tests"))
     if "0 errors" not in pt.stdout:
         print("tests/PcodeTest.dfy: " + pt.stdout.strip()); return 1
-    names = re.findall(r"^(\w+): (?:\d+ instructions|contract)", tr.stdout, re.M)
+    names = re.findall(r"^(\w+): (?:\d+ instructions|contract|data tables)", tr.stdout, re.M)
     env = dict(os.environ, CORES=os.environ.get("CORES", "8"), VTL=os.environ.get("VTL", "120"))
     rlimit = os.environ.get("RLIMIT", "400000000")
     got = set(); bad = 0

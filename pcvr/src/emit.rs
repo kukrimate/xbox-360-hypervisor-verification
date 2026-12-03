@@ -128,8 +128,9 @@ struct W<'a> {
     frame: String,
     writes: Option<(String, String)>,
     lifted: bool,
-    /// the input memory of the last Env emitted (`mem_pre` in a hint)
-    mem_pre: String,
+    /// each environment step's output memory to its input (`mem_pre` in a hint: the memory before
+    /// the step that made the hint's `mem`)
+    env_in: BTreeMap<String, String>,
     /// it calls a `stackargs` contract (frame stores then state the value they store)
     stackargs: bool,
     /// the lifted slots and their sizes (a callee's hole must miss each one live after the call)
@@ -151,6 +152,14 @@ struct W<'a> {
 }
 
 impl W<'_> {
+    /// a hint's text: `mem_pre` is the memory before the environment step that made its `mem` (a
+    /// fact carried across that step; any other use fails to verify, it is only a name)
+    fn hint_text(&self, t: &str, xs: &[(String, SV)]) -> String {
+        let cur = xs.iter().find(|x| x.0 == "mem").map(|x| name(&x.1));
+        let pre = cur.and_then(|m| self.env_in.get(&m).cloned()).unwrap_or_else(|| "mem_pre_not_after_an_env_step".into());
+        let t = subst(t, |w| if w == "mem_pre" { Some(pre.clone()) } else { None });
+        format!("{}  // hint", spec_text(&t, xs))
+    }
     fn line(&mut self, ind: usize, s: String) {
         self.out.push(format!("{}{s}", "  ".repeat(ind)));
     }
@@ -314,7 +323,6 @@ impl W<'_> {
                 }
             }
             S::Env { own, mem, out } => {
-                self.mem_pre = name(mem);
                 let l = if self.vector {
                     format!("{} := EnvV({m}); KeptVEnv(mem_0, {m}, {});", name(out), name(out), m = name(mem))
                 } else {
@@ -323,11 +331,12 @@ impl W<'_> {
                 self.line(ind, l)
             }
             S::Hint(t, xs) => {
-                // `mem_pre`: the memory before the last environment step (a hint just after it can
-                // carry a fact across it; any other use fails to verify, it is only a name)
-                let t = subst(t, |w| if w == "mem_pre" { Some(self.mem_pre.clone()) } else { None });
-                let l = format!("{}  // hint", spec_text(&t, xs));
-                self.line(ind, l)
+                // a hint whose `mem` is a φ of a block was stated on each incoming edge
+                let at_join = idents(t).iter().any(|w| w == "mem_pre") && xs.iter().any(|x| x.0 == "mem" && self.f.blocks.iter().any(|b| b.phis.iter().any(|p| p.0 == x.1)));
+                if !at_join {
+                    let l = self.hint_text(t, xs);
+                    self.line(ind, l)
+                }
             }
             // at a loop header: the loop's invariants (rendered on the while); elsewhere a checked fact,
             // assumed by the basic blocks after it
@@ -390,6 +399,20 @@ impl W<'_> {
                     let j = j[0];
                     let d: Vec<String> = phis.iter().map(|p| name(&p.0)).collect();
                     let a: Vec<String> = phis.iter().map(|p| self.r.e(&E::Var(p.1[j].clone()))).collect();
+                    // a hint at a join whose `mem` is a φ: stated on each edge, of that edge's operand
+                    // (so that `mem_pre` names the step before it on that path)
+                    for st in &self.f.blocks[*to].stmts {
+                        if let S::Hint(t, xs) = st {
+                            if !idents(t).iter().any(|w| w == "mem_pre") {
+                                continue;
+                            }
+                            if let Some(k) = xs.iter().find(|x| x.0 == "mem").and_then(|x| phis.iter().position(|p| p.0 == x.1)) {
+                                let xs2: Vec<(String, SV)> = xs.iter().map(|x| if x.0 == "mem" { (x.0.clone(), phis[k].1[j].clone()) } else { x.clone() }).collect();
+                                let l = self.hint_text(t, &xs2);
+                                self.line(ind, l);
+                            }
+                        }
+                    }
                     let l = format!("{} := {};", d.join(", "), a.join(", "));
                     self.line(ind, l);
                 }
@@ -742,8 +765,8 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         writes: r.writes.as_ref().map(|(d, x)| (at_entry(d), at_entry(x))),
         lifted,
         slot_n: slots.iter().copied().collect(),
-        mem_pre: "mem_0".into(),
-        stackargs: r.calls.iter().any(|c| contracts.get(c).is_some_and(|k| k.stackargs.is_some())),
+        env_in: fo.blocks.iter().flat_map(|b| b.stmts.iter()).filter_map(|s| if let S::Env { mem, out, .. } = s { Some((name(out), name(mem))) } else { None }).collect(),
+        stackargs: r.loadfacts || r.calls.iter().any(|c| contracts.get(c).is_some_and(|k| k.stackargs.is_some())),
         havoc: r.havoc.clone(),
         vstores: r.vstores.clone(),
         vector: vmem,
@@ -782,9 +805,6 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     // tables of table calls: their words as in hv.bin (A8, obligation 7), and the lemma that a word
     // read from them is one of the words
     let mut reqs: Vec<String> = r.requires.iter().map(|e| at_entry(e)).collect();
-    for t in &r.tables {
-        l.extend(data_table(t));
-    }
     for (pc, tc) in &r.table_calls {
         l.extend(table_text(n, *pc, tc));
         reqs.push(format!("{n}_T{pc:x}(mem_0)"));
@@ -1007,7 +1027,7 @@ fn table_text(n: &str, pc: u64, tc: &crate::spec::TableCall) -> Vec<String> {
 /// a data table of the image (`table NAME BASE COUNT`): NAME(m), its words as loads from m, as in
 /// hv.bin (A8, obligation 7); and NAMEKept: memory that kept m0 (Kept) keeps them. That lemma is
 /// proven only if the words are Stable.
-fn data_table(t: &crate::spec::TableCall) -> Vec<String> {
+pub fn data_table(t: &crate::spec::TableCall) -> Vec<String> {
     let n = &t.contract;
     let mut l = vec![format!("// the data table {n}: {} words at EA 0x{:x}, as in hv.bin (A8, obligation 7)", t.count, t.base)];
     // as bytes, not words: Kept then keeps each conjunct by one instantiation. As 4-byte loads, each
@@ -1028,7 +1048,7 @@ fn data_table(t: &crate::spec::TableCall) -> Vec<String> {
     l.push("}".into());
     l.push(format!("lemma {n}Kept(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem)"));
     l.push(format!("  requires Kept(h1, lo, len, m0, m) && {n}(m0) ensures {n}(m)"));
-    l.push(format!("{{ reveal Kept(); reveal {n}(); }}"));
+    l.push(format!("{{ KeptKeptSB(h1, lo, len, m0, m); reveal KeptSB(); reveal {n}(); }}"));
     l.push(String::new());
     l
 }
@@ -1098,9 +1118,6 @@ pub fn gen_contract(p: &Program, r: &Routine) -> Res<(String, Contract)> {
     }
     let reqs: Vec<String> = r.requires.iter().map(|e| at_entry(e)).collect();
     let mut l = vec![format!("// Generated by pcvr from {} -- do not edit.", r.file), if r.entry != 0 { format!("// The routine at {:#x}, by contract: ASSUMED (SPEC A11), its code not verified.", r.entry) } else { format!("// The call contract {n}: assumed here, verified by each routine that implements it.") }, String::new()];
-    for t in &r.tables {
-        l.extend(data_table(t));
-    }
     l.extend(header(n, true, false, &f, &written, &sizes, None, &reqs, &posts));
     let mentions_mem = txt.iter().any(|e| mentions_mem(e, &r.tables));
     if let Some(sa) = r.stackargs {

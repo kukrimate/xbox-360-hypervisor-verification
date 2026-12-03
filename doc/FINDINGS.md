@@ -137,9 +137,10 @@ kernel. Open: what the hashed store does to PA 0x1f70000 (SOFTWARE.md: a raw tab
 what PA ≥ 0x2000_0000 reaches. On the EA side the cells checked stop it at PTE[0xe00] (valid at
 boot) unless D10 cleared it first.
 
-**Also from the PTE census (2026-12-03), not yet checked by me:** 0x72 (`0x30710`) writes NIB
-nibbles under lock 0x6a98 instead of 0x6920 (lost updates through the byte read-modify-write
-of `0x29760`); the chain walks of 0x1c (`0x29f30`), 0x1d (`0x2a050`), 0x16's D.hi walk and
+**Also from the PTE census (2026-12-03), not yet checked by me** (its main claim, that runtime
+PTE writers hold 0x6920, is checked since: SPEC §5.5, `tests/ptecensus.py`): 0x72 (`0x30710`)
+writes NIB nibbles under lock 0x6a98 instead of 0x6920 (lost updates through the byte
+read-modify-write of `0x29760`); the chain walks of 0x1c (`0x29f30`), 0x1d (`0x2a050`), 0x16's D.hi walk and
 `0x2b0a0` have no index bound, so they rely on every chain ending inside the table, which D10
 can break; `bctrl` at `0x61e8` (0x42) calls loaded code.
 
@@ -163,8 +164,9 @@ Verified 2026-12-03 (the code above). Who can set key[0]:
 - **0x4f's import window (D9), a race:** its raw copy puts the kernel's bytes at the same address
   while header bit 0x100 is clear.
 Confirmed by the user 2026-12-03: a hypervisor compromise (hard to exploit, but serious), found
-independently before by others with AI-driven static analysis. Open: which signed images carry privilege 8; when bit 0x100 is clear
-on a running system; that the output is chosen (bignum details). The slot size 0x390 = 56·0x10 +
+independently before by others with AI-driven static analysis. Open: which signed images carry
+privilege 8; when bit 0x100 is clear on a running system; that the output is chosen (bignum
+details). The slot size 0x390 = 56·0x10 +
 16 fits h = 0x10 exactly, so the code assumes key[0] = 0x20 and never checks it. Consequence for
 the proofs: 0x6b's RSA call needs key[0] ≤ 0x21 and cannot be proven without an assumption
 about the contents of key 0x103/0x104 that the code does not maintain.

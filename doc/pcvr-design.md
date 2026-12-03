@@ -654,7 +654,9 @@ function returns to the dispatcher.
 
 - **`table NAME BASE COUNT`** (in any spec block) defines the opaque predicate NAME(m), the words
   of hv.bin as byte equalities, and the lemma NAMEKept: memory that kept m0 (`Kept`) keeps them.
-  The lemma is proven only if the words are `Stable`. The contract `Handler` defines `FarPtr`
+  The lemma is proven only if the words are `Stable`. Since §12 each table is defined once, in the
+  generated `Tables.dfy` that every file includes; the same name in several specs is the same
+  table. The contract `Handler` defines `FarPtr`
   (EA 0x80, one word) and `FarTab` (EA 0xae80, 0x8c words) and requires both. The dispatcher
   requires them too, and keeps them to the call by a hint.
 - **A stub's spec** (`specs/farstubs.pcvs`, written by a script from the stub and the far
@@ -809,6 +811,33 @@ With both, 0x3c inlines 0x5348 unchanged; `stackargs` (§9) carries HmacSha's st
   0x1_6630 (B + 0xfd80). They are now `Boot` cells with `BootFacts` values (SPEC §4.8), so the
   stored-key copy loop's source is shown to lie in the key area or the r2 globals, apart from the
   stack.
+
+### 12. 0x3d: PTE reads under the lock, and tables defined once (as built 2026-12-03)
+- **`loadfacts`** (a routine directive): emit `StoreLoad`/`StoreLoadFrame` at its frame stores as
+  for a caller of a `stackargs` contract (§11), for a routine that reads back its own stores
+  through memory (`0x2a18`, `XBuf`).
+- **`mem_pre` is structural:** it names the input memory of the `Env` step whose output is the
+  hint's `mem` (a map from each `Env` output to its input), not the last `Env` emitted, which
+  could lie on another branch. A hint at a join whose `mem` is a φ is stated on each incoming
+  edge, with that edge's operand, so `mem_pre` is again the step before it on that path. A hint
+  whose `mem` is no `Env` output gets an unresolvable name and fails to verify.
+- **The PTE rely:** `OwnedR` holds the PTE table for the paging lock (SPEC §5.5), and the lemma
+  `PteKept` carries one PTE's value across an `Env` step while the lock is held. `0x29838`
+  (inlined into `XBuf`) reads a PTE twice; a chain of `PteKept` hints, one per step between the
+  reads, shows the reads equal. `VOK`, `PteKFree` and `KBufKFree` state `XBuf`'s result.
+- **Tables defined once:** pcvr writes every `table` into `Tables.dfy` (the same name must have
+  the same extent, else an error). Before, each routine needing the far table defined its own copy
+  (`FarTab`, `FarTabP`, `FarTabX`) and each caller converted one into the other by revealing both:
+  560 byte equalities inside a large VC, which timed it out (a probe: the H3d batch verifies at
+  once without them). The class of obligations is gone.
+- **`KeptSB`:** a table's Kept lemma goes through `KeptSB`, Kept's first half (Stable and Boot
+  cells). Through `Kept`, each table byte also instantiated the stack half with a symbolic h1:
+  0x230 bytes took 52 s, now 10 s (a probe, growing the table: 16, 64, 560 bytes).
+- **Lessons (the timeout procedure, on XBuf and H3d):** a lemma precondition that cannot be proven
+  because `hide *` hides a predicate (`OwnedR`, `VOK`, `KFree`) shows up as a time-out of later
+  batches, not as a fast failure; a routine whose spec omits `saves` for registers its code
+  restores (XBuf: r1, r28-r31, LR) makes the caller lose r1, so its stack slots are no longer
+  lifted and a frame load asserts a false `_Out`, which also times out.
 
 ## What `pcv.py` features carry over
 
