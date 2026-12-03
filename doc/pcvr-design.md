@@ -139,8 +139,8 @@ over the cap while each of its goals cost under 10M when the others were assumed
 `Env` step after the call to `Release` flipped it from 5.5M to over 400M. Z3's statistics showed
 113 boolean variables and 4 propagations at 30M: no search, only rewriting, and only with value
 propagation on (`smt.propagate_values=false`: 0.7M). Delta-debugging the SMT query (the hypotheses
-replaced by `true`, kept while the resource limit is still exhausted) left mostly copies of one
-fact:
+replaced by `true`, kept while the resource limit is still exhausted; `tests/smtdd.py`) left
+mostly copies of one fact:
 - **A disjunction per instruction:** `ret` is not one of the routine's instructions, as the
   header's `requires` and an implementer's entry `assert`, one `ret == pc` per instruction (41
   for H60). Dafny's encoding of the `||` chain adds a copy per prefix to each later VC. It is now
