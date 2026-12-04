@@ -573,7 +573,7 @@ routine H3d @ 0x55e0
   hint 0x56b0 { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
   hint 0x56e0 { KFreeSplit(h1, r30, r7_0 & 0xffff_ffff, 16 * r29); }
   # the output block: free memory off the stack, so AesBlock's second hole is empty (bit 63)
-  hint 0x56f4 { KFreeSplit(h1, r30, 16 * r29, 0x10); reveal KFree; assert r30 >> 63 == 1; }
+  hint 0x56f4 { KFreeSplit(h1, r30, 16 * r29, 0x10); reveal KFree; assert r30 >> 63 == 1; assert r30 - r1 > 0x400 - 0x10; assert !InStack(h1, RealAddr(r30)); assert RealAddr(r30) - RealAddr(r1_0 - 0x60) >= 0x60; }   # the output off the stack: AesBlock's second hole is empty and clear of the live slots
   hint 0x5748 { reveal RangeFree(); assert RangeFree(h1, r7, 0x10); assert r29 & 0xffff_fff0 == r29 & 0xffff_ffff; }
 loop 0x53c8   # the id 0 key from the kernel into the frame: CTR bytes left
   invariant r1 == r1_0 - 0x3e0 && 1 <= CTR && CTR <= 0x10 && r10 == r1_0 - 0x70 + 0x10 - CTR

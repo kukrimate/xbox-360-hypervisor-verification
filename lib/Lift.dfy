@@ -46,15 +46,36 @@ lemma StoreOKWiden(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, lo2: bv64
   ensures StoreOK(h1, pc, own, lo2, len2, a, sz)
 {
   reveal StoreOK();
+  // StoreT and InHole pass through: hidden, the byte's case is InHoleWiden. Unfolded in one query,
+  // the lemma timed out in the corpus run of 2026-12-04 (470M); this way 0.1M plus InHoleWiden
+  hide StoreT, InHole;
   forall b: bv64 | b - a < sz
     ensures StoreT(h1, pc, own, b) && InHole(h1, lo2, len2, b)
   {
-    assert InHole(h1, lo, len, b);
-    if StackR(h1, b) {
-      AddLt(lo - lo2, b - lo, len2, len);
-      assert b - lo2 == (lo - lo2) + (b - lo);
-    }
+    assert StoreT(h1, pc, own, b) && InHole(h1, lo, len, b);
+    InHoleWiden(h1, lo, len, lo2, len2, b);
   }
+}
+lemma InHoleWiden(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, b: bv64)
+  requires InHole(h1, lo, len, b)
+  requires len <= len2 && lo - lo2 <= len2 - len
+  ensures InHole(h1, lo2, len2, b)
+{
+  // Stable, Boot and StackR pass through as propositions, and the arithmetic is a lemma of its
+  // own: in this query, even after a split, Z3 bit-blasted it with the rest (72-206M by seed)
+  hide Stable, Boot, StackR;
+  if StackR(h1, b) {
+    WidenArith(lo, len, lo2, len2, b);
+  }
+}
+lemma WidenArith(lo: bv64, len: bv64, lo2: bv64, len2: bv64, b: bv64)
+  requires b - lo < len && len <= len2 && lo - lo2 <= len2 - len
+  ensures b - lo2 < len2
+{
+  // named, with AddLt inside `by`: 20M; AddLt on the expressions 67-85M, no lemma 182M
+  var d := lo - lo2; var x := b - lo;
+  assert d + x < len2 by { AddLt(d, x, len2, len); }
+  assert b - lo2 == d + x;
 }
 
 // a lifted routine's frame [RealAddr(top - F), + F) lies in the hole [lo, lo + len) of the contract it
@@ -163,3 +184,15 @@ lemma KeepZero(m: Mem, line: bv64, a: bv64, sz: nat, szb: bv64, kp: Mem)
     assert Rd8(Zero(m, line, 128), b + 4) == Rd8(m, b + 4) && Rd8(Zero(m, line, 128), b + 5) == Rd8(m, b + 5) && Rd8(Zero(m, line, 128), b + 6) == Rd8(m, b + 6) && Rd8(Zero(m, line, 128), b + 7) == Rd8(m, b + 7);
   }
 }
+
+// The room for a copy of c bytes at offset k + (a - r) of a buffer: r of its a bytes are left
+// (c <= r). Bounded sums, proved here once: in a routine's large query Z3 bit-blasted them (0x29968's
+// copy into its caller's frame: up to 181M per goal; doc/pcvr-design.md §16).
+lemma Room(k: bv64, a: bv64, r: bv64, c: bv64)
+  requires k <= 0x1_0000 && a <= 0x1_0000 && r <= a && c <= r
+  ensures k + (a - r) <= k + a && c <= (k + a) - (k + (a - r))
+{}
+lemma RoomIn(k: bv64, a: bv64, r: bv64, c: bv64, b: bv64)
+  requires b <= 0x1_0000 && k <= b && a <= b - k && r <= a && c <= r
+  ensures k + (a - r) <= b - c && c <= b
+{}

@@ -1,0 +1,164 @@
+# The import-shim table T = [r2 + 0x1_6720, + 0x200) of 0x71 (HvxImageShim): flags (halfword +0),
+# count (halfword +2, at most 0x3f: JT, SPEC §4.8), entries (8 bytes each) from +8. Every access
+# holds the paging lock 0x6920 (bit 0x80): 0x71 and its helpers below, and the reader 0x2a740
+# (from 0x2a7d0, which holds it). The kernel reads use the page translation of 0x29838.
+
+# 0x57c: the PTE word of a kernel EA r3 whose bits 31:28 are 8 or 9 (r3 = 0x68_01f5_0000 + its
+# page's offset), or 0.
+routine PteOf @ 0x57c
+  keepst
+  range 0x57c 0x5a4
+  modifies r3 r4 r12 crall
+  ensures  r3 == 0 || ((r3_0 & 0xffff_ffff) - 0x8000_0000 < 0x2000_0000 && r3 & !0x7ffc == 0x68_01f5_0000)
+
+# 0x5a8: the PTE attribute table, 0x68_01f5_8000.
+routine PteTab @ 0x5a8
+  keepst
+  range 0x5a8 0x5bc
+  modifies r3
+  ensures  r3 == 0x68_01f5_8000
+
+# 0x297f0: the 4-bit attribute of page r3 from that table (loads only).
+routine PteNib @ 0x297f0
+  keepst
+  range 0x297f0 0x29834
+  calls PteTab
+  modifies r0 r3 r10 r11 r12 crall r2Save
+  saves    r1 r31 LR
+  requires 0x260 <= r1 - h1 && r1 - h1 <= 0x1f00
+  frame    0x60
+  reveal   RealAddr, ValidH1, StackR, InR
+
+# 0x29838: the PTE flags of a kernel EA r3 into the word [r4, + 4) (0 first), and 1; 0 if the EA
+# has no PTE (PteOf) or a zero one.
+routine Xlate @ 0x29838
+  keepst
+  range 0x29838 0x298e0
+  range 0xa858 0xa870
+  inline 0xa808 0xa81c 0x29840
+  calls PteOf PteNib
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r28 r29 r30 r31 LR
+  requires r4 - r1 <= 0x100 - 4 && 0x300 <= r1 - h1 && r1 - h1 <= 0x1e00
+  ensures  r3 == 0 || (r3_0 & 0xffff_ffff) - 0x8000_0000 < 0x2000_0000
+  frame    0x80
+  hole     RealAddr(r1 - 0xe0), 0xe0 + (r4 - r1) + 4   # PteNib below the frame, up to the word
+  hint 0x29850 FrameStore(h1, 0x4_0002_9850, own, r4_0 + 4, 0xe0 + (r4_0 - r1_0) + 4, r31, 4);
+  hint 0x29874 FrameStore(h1, 0x4_0002_9874, own, r4_0 + 4, 0xe0 + (r4_0 - r1_0) + 4, r31, 4);
+  hint 0x29894 FrameStore(h1, 0x4_0002_9894, own, r4_0 + 4, 0xe0 + (r4_0 - r1_0) + 4, r31, 4);
+  hint 0x298ac FrameStore(h1, 0x4_0002_98ac, own, r4_0 + 4, 0xe0 + (r4_0 - r1_0) + 4, r31, 4);
+  hint 0x298c0 FrameStore(h1, 0x4_0002_98c0, own, r4_0 + 4, 0xe0 + (r4_0 - r1_0) + 4, r31, 4);
+  hint 0x298d8 FrameStore(h1, 0x4_0002_98d8, own, r4_0 + 4, 0xe0 + (r4_0 - r1_0) + 4, r31, 4);
+  reveal   RealAddr, ValidH1, StackR, InR, StoreT, FreeStoreT, FreeStore, InHole, Stable, Boot
+
+# 0x29968 (for r7 != 0, a read): copies the kernel's [r4, + r6) into [r3, + r6), page by page
+# (Xlate: the EA's PTE must exist and, with r7 != 0, allow it), checking the range against the
+# region descriptor r5 if not 0. Returns 1, or 0 if a page is refused (part copied).
+routine KRead @ 0x29968
+  keepst
+  range 0x29968 0x29a60
+  range 0xa854 0xa870
+  inline 0xa804 0xa81c 0x29970
+  calls Xlate MemcpyF
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r27 r28 r29 r30 r31 LR
+  requires r7 & 0xffff_ffff != 0 && r5 == 0 && r4 < 0x1_0000_0000 && r6 <= 0x100
+  requires r3 - r1 <= 0x400 - 0x90 - r6 && 0x400 <= r1 - h1 && r1 - h1 <= 0x1c90   # the hole within the stack
+  frame    0x90
+  buffer   -0x40 4   # the PTE flags word Xlate fills
+  isolate   # batches of the copy's goals were unstable (up to the limit); alone, each is cheap
+  # the part copied: at most what is left (both arms of the min at 0x29a10), at the next byte
+  check 0x29a38 false   # a read (r7 != 0): the write-to-kernel arm is dead, so the copy goes to the buffer
+  hint 0x29a3c { assert r5 & 0xffff_ffff <= r29; assert r3 - (r1_0 - 0x170) == (0x170 + (r3_0 - r1_0)) + (r6_0 - r29); Room(0x170 + (r3_0 - r1_0), r6_0, r29, r5 & 0xffff_ffff); assert r3 - r1 == (r3_0 - r1_0 + 0x90) + (r6_0 - r29); RoomIn(r3_0 - r1_0 + 0x90, r6_0, r29, r5 & 0xffff_ffff, 0x400); assert (r1_0 - 0x170) - h1 < 0x2000; assert 0x170 + (r3_0 - r1_0) + r6_0 <= 0x2000 - ((r1_0 - 0x170) - h1); assert r3 - (r1_0 - 0x170) <= 0x170 + (r3_0 - r1_0) + r6_0; assert r5 & 0xffff_ffff <= (0x170 + (r3_0 - r1_0) + r6_0) - (r3 - (r1_0 - 0x170)); }
+  hole     RealAddr(r1 - 0x170), 0x170 + (r3 - r1) + r6   # Xlate's below the frame, up to the buffer
+  reveal   RealAddr, ValidH1, StackR, InR, StoreT, FreeStoreT, FreeStore, InHole, Stable, Boot
+loop 0x29a50   # one page's part per pass (the head: the entry jumps to the test)
+  invariant r1 == r1_0 - 0x90 && r27 == r7_0 && r29 <= r6_0 && r28 - r3_0 == r6_0 - r29
+  invariant r30 - r4_0 == r28 - r3_0
+loop 0x29a20   # not a loop head: the part to copy, r31, summarised for the copy
+  invariant r1 == r1_0 - 0x90 && r27 == r7_0 && r29 <= r6_0 && r28 - r3_0 == r6_0 - r29
+  invariant r30 - r4_0 == r28 - r3_0 && r31 <= r29
+
+# 0x2bb48: the entry of T whose bits 5:0 (after a rotate, the ordinal) are r3, or 0. Loads only.
+routine ShimFind @ 0x2bb48
+  range 0x2bb48 0x2bb94
+  modifies r3 r7 r8 r9 r10 r11 crall
+  requires r2 == 0x2_0000_0000
+  ensures  r3 == 0 || (r3 - (r2_0 + 0x1_6728) < 8 * 0x3f && (r3 - (r2_0 + 0x1_6728)) & 7 == 0)
+  hint 0x2bb5c { reveal JT(); reveal TCount; assert r10 <= 0x3f; }
+  reveal   RealAddr
+loop 0x2bb68
+  invariant r2 == r2_0 && r10 <= 0x3f && r9 < r10 && r11 == r2_0 + 0x1_6728 + 8 * r9
+
+# 0x2bb98 (0x71 op 0): clears bit 0 of every entry and of T's flags; returns 0.
+routine ShimClear @ 0x2bb98
+  range 0x2bb98 0x2bbe0
+  modifies r3 r8 r9 r10 r11 crall
+  requires r2 == 0x2_0000_0000 && own & 0x80 != 0
+  hint 0x2bba4 { reveal JT(); reveal TCount; assert r10 <= 0x3f; }
+  reveal   RealAddr, StoreT, FreeStoreT, FreeStore, InHole, Stable, Boot, OwnedCell, InR, ValidH1, StackR
+loop 0x2bbb4
+  invariant r2 == r2_0 && r11 == r2_0 + 0x1_6720 && 1 <= r9 && r9 <= 0x3f && r10 - (r2_0 + 0x1_6728) + 8 * r9 <= 8 * 0x3f
+  invariant (r10 - (r2_0 + 0x1_6728)) & 7 == 0 && r10 - (r2_0 + 0x1_6728) < 8 * 0x3f
+
+# 0x2bbe8 (0x71 op 4) and 0x2bc48 (op 5): for an ordinal r3 < 0x3f, sets (clears) bit 0 of its
+# entry (ShimFind); returns 0, or an error if r3 is too big or has no entry.
+routine ShimSet @ 0x2bbe8
+  range 0x2bbe8 0x2bc40
+  calls ShimFind
+  modifies r0 r3 r7 r8 r9 r10 r11 r12 crall r2Save
+  saves    r1 LR
+  requires r2 == 0x2_0000_0000 && own & 0x80 != 0 && 0x260 <= r1 - h1 && r1 - h1 <= 0x1f00
+  frame    0x60
+  reveal   RealAddr, StoreT, FreeStoreT, FreeStore, InHole, Stable, Boot, OwnedCell, InR, ValidH1, StackR
+routine ShimUnset @ 0x2bc48
+  range 0x2bc48 0x2bca0
+  calls ShimFind
+  modifies r0 r3 r7 r8 r9 r10 r11 r12 crall r2Save
+  saves    r1 LR
+  requires r2 == 0x2_0000_0000 && own & 0x80 != 0 && 0x260 <= r1 - h1 && r1 - h1 <= 0x1f00
+  frame    0x60
+  reveal   RealAddr, StoreT, FreeStoreT, FreeStore, InHole, Stable, Boot, OwnedCell, InR, ValidH1, StackR
+
+# 0x2bca8 (0x71 op 6): unless T is sealed (flags bit 1) or full (count 0x3f), reads the kernel's
+# 0x2c-byte header at r3 (KRead, under RmiSet), decrypts its first block with the key r2 + 0x1_6710
+# (AesKeyD, AesBlockD), checks 12 magic bytes and that r5, r6 lie in [+0x28, +0x28 + +0x24), and
+# appends the entry (ordinal r4 < 0x3f, r5, r6 < 0x1000, the header's +0xc/+0x10): count + 1
+# first (value-checked, JT), then the entry, twice.
+routine ShimAdd @ 0x2bca8
+  range 0x2bca8 0x2be5c
+  range 0xa854 0xa870
+  inline 0xa804 0xa81c 0x2bcb0
+  calls RmiSet KRead AesKeyD AesBlockD
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save LPCR
+  ensures  (LPCR ^ LPCR_0) & !0x2 == 0   # RmiSet (0x398) writes only bit 62
+  saves    r1 r27 r28 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && own & 0x80 != 0 && 0x610 <= r1 - h1 && r1 - h1 <= 0x1ea0   # KRead below (0x210)
+  requires r3 < 0x1_0000_0000
+  frame    0x210
+  hole     RealAddr(r1 - 0x380), 0x380   # and KRead's (0x170) below the frame
+  buffer   -0x1c0 0x2c   # KRead fills the header (r1 + 0x50); read after the call
+  vstore 0x2bdf0 0x2bdf4
+  hint 0x2bcec { reveal JT(); reveal TCount; assert r11 <= 0x3f; }
+  hint 0x2bdd0 { reveal TCount; assert r11 < 0x3f; }   # the count checked at 0x2bcec: TKeep across the calls
+  hint 0x2bdf0 { reveal TCount; assert r5 & 0xffff <= 0x3f; assert RealAddr(r31 + 2) == TCount; assert StoreV(own, RealAddr(r31 + 2), 2, r5); }
+  reveal   TKeep, RealAddr, StoreT, FreeStoreT, FreeStore, InHole, Stable, Boot, OwnedCell, InR, ValidH1, StackR, StoreV
+
+# 0x71 (stub 0xb298, K = 0xf4 -> far 0x2be60, HvxImageShim): under 0x6920, op r3: 0 clears the
+# entries' enable bits (ShimClear), 1 and 2 set flag bits 1 (seal) and 0, 3 clears flag bit 0, 4 and
+# 5 enable or disable an entry (ShimSet, ShimUnset), 6 appends one (ShimAdd); else an error.
+routine H71 @ 0xb298
+  range 0xb298 0xb29c
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x2be60 0x2bf5c
+  range 0xa850 0xa870
+  inline 0xa800 0xa81c 0x2be68
+  implements Handler
+  calls Lock Release ShimClear ShimSet ShimUnset ShimAdd
+  stops 0x218
+  jumps 0x7d4 0x2be60
+  frame 0x90
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf74), 4) == 0x2be60; }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext

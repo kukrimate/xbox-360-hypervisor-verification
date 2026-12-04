@@ -1,0 +1,45 @@
+# The activation license [r2 + 0x1_6e60, + 0x38) and its nonce r2 + 0x1_6e98, cells of the lock
+# 0x6e54 (platform/Hv.dfy OwnedCell; SPEC §5.5).
+
+# 0x30000: a new nonce (RngF, 4 bytes) under 0x6e54.
+routine NewNonce @ 0x30000
+  range 0x30000 0x30048
+  calls Lock Release RngF
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x2e0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_6e54)) == 0 && own & LockBit(RealAddr(r2 + 0x1_6a90)) == 0
+  frame    0x60
+  hole     RealAddr(r1 - 0xd0), 0xd0   # and RngF's stack below the frame
+  hint 0x3002c assert RangeOwnedE(own, r3, 4);
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR, OwnedRange, RangeOwnedE
+
+# 0x68 (stub 0xb360, K = 0x158 -> far 0x301c0, HvxXexActivationSetLicense): for r4 = 0x138,
+# copies the kernel's 0x138 bytes (KBuf) to its frame: an RSA signature (0x100), then 0x38 bytes
+# of license whose count word (+0x2c) must be 1. SHA-1 of the license (0x30 bytes, then 8 per
+# count) checked as signed (RsaVerify) under either image key; then under 0x6e54, if the
+# license's nonce (+0x28) equals the current one (CmpCt), installs the license (memcpy, 0x38
+# bytes) and draws a new nonce (RngF).
+routine H68 @ 0xb360
+  range 0xb360 0xb364
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x301c0 0x3035c
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x301c8
+  implements Handler
+  calls Check204 KBuf MemcpyF Memcpy ShaInit ShaUpd ShaFin RsaVerify Lock Release CmpCt RngF
+  callas 0x30208 MemcpyF
+  callas 0x30328 Memcpy
+  stops 0x218
+  jumps 0x7d4 0x301c0
+  frame 0x230
+  buffer -0x1e0 0x1b4   # the SHA-1 context, the kernel's copy, the digest
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xafd8), 4) == 0x301c0; }
+  hint 0x30328 assert RangeOwnedE(own, r3, 0x38);
+  hint 0x30334 assert RangeOwnedE(own, r3, 4);
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext, OwnedRange, RangeOwnedE
+loop 0x30248   # the count's 8-byte entries (inputs to SHA-1 only)
+  invariant r1 == r1_0 - 0x230
+  ghost    own == own_0

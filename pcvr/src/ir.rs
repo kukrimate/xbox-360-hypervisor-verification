@@ -137,6 +137,9 @@ pub struct Contract {
     /// it mentions `mem` only as loads of its stack arguments [r1 + K, + N) (`stackargs`) in its
     /// `requires`: allowed with lifted slots if each call checks they miss them (`_Args`)
     pub stackargs: Option<(u64, u64)>,
+    /// `stack2`: its requires put hole2 in the caller's stack, so a call states its containment
+    /// by HoleInStack, as for the first hole (doc/pcvr-design.md §16)
+    pub stack2: bool,
 }
 
 /// every variable a statement list reads, and every one it writes

@@ -21,6 +21,7 @@ contract Memcpy @ 0xa880
 # 0xa880 as Memcpy, into the caller's frame (at most 0x400 bytes above its r1): the destination
 # is a second hole (0x35 copies the kernel's signature into its frame).
 contract MemcpyF @ 0xa880
+  keepst   # A11: writes only its holes, which its requires put in the stack
   reads    r1 r3 r4 r5 LR
   modifies r0 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca
   saves    r1 r3 LR
@@ -28,6 +29,7 @@ contract MemcpyF @ 0xa880
   requires r1 - h1 - 0x208 < 0x1cf8
   hole     RealAddr(r1 - 8), 8
   hole2    RealAddr(r3), r5 & 0xffff_ffff
+  stack2   # its requires put the destination in the caller's frame
 
 # SHA-1 0x4_0002_2db8, called through its far-call stub 0xb4d8 (li r11,0x214; b 0x77c: the stub's
 # jump through the far table is part of the assumption): sha(a = r3, la = r4, b = r5, lb = r6,
@@ -364,6 +366,7 @@ contract Pkcs @ 0xb3b0
 # outputs here: the caller's frame (at most 0x400 bytes above r1, a second hole) or BufOK memory
 # (the crypted view of the kernel's buffer).
 contract AesKeyD @ 0x200f8
+  keepst   # A11: writes only its holes, which its requires put in the stack
   reads    r1 r3 r4 LR
   modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
   saves    r1 LR
@@ -371,7 +374,19 @@ contract AesKeyD @ 0x200f8
   requires 0x280 <= r1 - h1 && r1 - h1 <= 0x1f00
   hole     RealAddr(r1 - 0x80), 0x80 + (r3 - r1) + 0x160
 
+# 0x200f8 as AesKeyD, its two writes as two holes: its stack and the context [r3, + 0x160), for a
+# context outside its caller's frame (0x29a68's caller's). Assumed (A11).
+contract AesKeyD2 @ 0x200f8
+  reads    r1 r3 r4 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r3 - r1 <= 0x800 - 0x160
+  requires 0x280 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x80), 0x80
+  hole2    RealAddr(r3), 0x160
+
 contract AesBlockD @ 0x20108
+  keepst   # A11: writes only its holes: the stack, and r5 in the stack or BufOK (not the T count)
   reads    r1 r3 r4 r5 r6 LR
   modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
   saves    r1 LR
@@ -399,3 +414,57 @@ contract RngD @ 0x20060
   requires 0x280 <= r1 - h1 && r1 - h1 <= 0x1f00
   hole     RealAddr(r1 - 0x70), 0x70
   hole2    RealAddr(r3), if r3 - r1 <= 0x400 - r4 then r4 else 0
+
+# SHA-1 in three calls through far stubs (read 2026-12-03): init 0xb4e8 (-> 0x226f0, a leaf: the
+# state [ctx, ctx + 0x18)), update 0xb4f0 (-> 0x22bd0: the count, the block buffer ctx + 0x18 (0x40)
+# and the state, [ctx, ctx + 0x58); its frame 0x90 and the transform 0x22738's 0x1e0 below it;
+# the input counted on its low word) and final 0xb4e0 (-> 0x22cf0: the context, then min(r5, 0x14)
+# digest bytes to out = r4 (memcpy 0x22dac); frame 0xa0 + 0x1e0). Context and digest in the
+# caller's frame. Assumed (A11).
+contract ShaInit @ 0xb4e8
+  reads    r1 r3 LR
+  modifies r6 r7 r8 r9 r10 r11 r12 CTR
+  saves    r1 LR
+  requires r3 - r1 <= 0x400 - 0x58
+  hole     RealAddr(r3), 0x18
+
+contract ShaUpd @ 0xb4f0
+  reads    r1 r3 r4 r5 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r3 - r1 <= 0x400 - 0x58
+  requires 0x470 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x270), 0x270 + (r3 - r1) + 0x58
+
+contract ShaFin @ 0xb4e0
+  reads    r1 r3 r4 r5 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r3 - r1 <= 0x400 - 0x58 && r4 - r1 <= 0x400 - 0x14
+  requires 0x480 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x280), 0x280 + (r3 - r1) + 0x58
+  hole2    RealAddr(r4), 0x14
+
+# 0x23330 (far, called directly): a SHA-1-based digest of [r3, + lo32(r4)) and [r5, + lo32(r6))
+# (with 0x23278's 32-byte mix), min(lo32(r8), 0x14) bytes to out = r7; stack 0x390 (0x110 +
+# final 0xa0 + compress 0x1e0); no globals, no locks (census 2026-12-03, census/sig2.md). The
+# update 0x22bd0 overruns its context if (count & 0x3f) + lo32(len) >= 2^32: excluded by requiring
+# lo32(r4) + lo32(r6) < 2^32. Assumed (A11).
+contract Digest2 @ 0x23330
+  reads    r1 r3 r4 r5 r6 r7 r8 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires (r4 & 0xffff_ffff) + (r6 & 0xffff_ffff) < 0x1_0000_0000
+  requires r7 - r1 <= 0x400 - 0x14
+  requires 0x590 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x390), 0x390 + (r7 - r1) + 0x14
+
+# 0x20680 (far, called directly): RSA-2048 signature check (r3 the signature, r4 the hash, r5 a
+# salt, r6 the key: word count 0x20, e = 3 or 0x10001 at +4, modulus at +0x10); writes only its
+# stack, 0x700 bytes deep (census 2026-12-03, census/sig2.md); no globals, no locks. Assumed (A11).
+contract Rsa2048 @ 0x20680
+  reads    r1 r3 r4 r5 r6 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires 0x900 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x700), 0x700

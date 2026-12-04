@@ -925,6 +925,63 @@ block (0x48: the header's total, checked at `0x2d164` and read again at `0x2d1c4
   containment over RealAddr, proved once from EA arithmetic. Left to Z3 at each call it was
   heavy-tailed (`0x2d520` at `0x2d570`: 1.6-2.4M under four seeds, 164M and 360M under two; with
   the lemma, 2.5M). The lemma itself costs 6-12M under six seeds.
+- `stack2` (an assumed contract whose requires put its second hole in the caller's frame): the
+  call states that hole's containment by `HoleInStack` too. On `0x29968`'s memcpy (`0x29a3c`) the
+  quantified containment of the second hole cost 593M.
+
+### 17. Obligation classes removed for 0x71 (2026-12-04)
+Each found on `0x29968` (`KRead`), `0x29838` (`Xlate`) or `0x31c70`, by the time-out procedure
+(per-goal `split_here` cuts, seed sweeps, the .bpl). Costs are Z3 resource counts.
+- **Lemma preconditions over call arguments.** A lemma's `requires` is checked on the call's
+  argument variables, not on the caller's terms. For bit-vector arithmetic Z3 rebuilds the
+  circuits over the new variables and must prove them equal to the caller's: `HoleInStack`'s
+  last precondition cost 139-240M at `0x29a3c` even with the identical fact asserted just
+  before (as an `assert`, 0.1M; with `var` bindings, 51M; a lemma taking a `bool`, 0.3M). So
+  `HoleInStack` requires the opaque `StackHoleOK(h1, x, n, y, m)`, which the call site proves by
+  `reveal`, instantiating the arithmetic on its own terms (1.6M); the call matches it by
+  congruence (0.3M). The arithmetic is also asserted plainly before (cheap on the caller's
+  terms), since goals after the call use it: hidden, `0x3d`'s live-slot `Clear` goals after
+  AesBlock (`0x56f4`) failed. Contracts' own preconditions are of the same kind; `MemcpyF`'s cost 30-59M
+  there, with hints. Not changed yet.
+- **Containment as a quantifier at the call.** `KeptCall`'s containment of the callee's hole is
+  the opaque `HoleIn` (`KeptCallH`, `KeptCall2H`), which `HoleInStack` ensures or, for a hole
+  off the stack, `HoleInQ` proves as before. As a quantifier it cost 193M at `0x29a3c`, though
+  `HoleInStack` had stated it.
+- **A call's preconditions and what follows it, apart.** pcvr ends the batch after the call
+  (`SPLIT_GUAR` before `KeptCall`). At `0x29888` the batch cost 28-123M by seed; split,
+  1M and 3-17M.
+- **The spec's postconditions apart.** At a return, each postcondition that comes from the spec
+  (the ghost, `ensures`, `keepst`) is its own batch, after the frame's. `0x31c70`'s exit cost
+  11-159M by seed, each goal at most 38M alone; split, 27-52M at worst.
+- **Bounded sums.** `Room` and `RoomIn` (lib/Lift.dfy) prove once the bounds of a copy at offset
+  k + (a - r) of a buffer with r of its a bytes left; in the routine, Z3 bit-blasted them (up to
+  181M per goal at `0x29a3c`). `AddSubBack` likewise.
+- **Platform lemmas: hide what passes through, give arithmetic its own lemma.** With the 0x80
+  and 0x4000 cells, `StoreOKWiden` (470M) and `BufSub` (384-430M) timed out in the corpus.
+  Z3 unfolded predicates the proof only carries over (`StoreT`, `Stable`, `Boot`, `StackR`,
+  `RangeOwnedE`), and kept a lemma's later arithmetic in every batch as assumptions, even after a
+  `split_here` (a trivial `assert` cost 72-206M beside it, 0.01M alone). Now `hide` in the
+  lemma, one lemma per case (`InHoleWiden`, `WidenArith`; `OwnedSub`, `FreeSub`), each
+  0.01-183M. Named operands with the helper inside `assert ... by` cost 20M; AddLt applied to
+  the expressions, 67-85M (the binding class above). Platform.dfy now runs under the routines'
+  resource cap (corpus.py), the time limit a backstop.
+- `KRead` also needs `isolate` (each goal its own batch, all cheap) and `check 0x29a38 false`:
+  for a read (r7 != 0, its requires) the write-to-kernel arm is dead, proved once there.
+
+### 18. `keepst`: a value kept across calls that Kept does not cover (2026-12-04)
+`Kept` keeps the stable, boot and stack bytes, so no contract says that another HV cell is
+unchanged. `0x2bca8` checks the shim table's count (§4.9 of SPEC.md: JT) at `0x2bce8`, calls
+five routines, reloads it at `0x2bdcc` and stores count + 1: it needs the count unchanged.
+- `TKeep(own, m, m')` (platform/Hv.dfy): if `own` holds 0x6920 (0x80), the count's two bytes
+  are the same. `Env` ensures it, a consequence of `Rely` (lemma `RelyTKeep`, verified); the
+  store lemmas export it (`StoreInv`, `ZeroInv`: the count is never `StoreT`).
+- `keepst` in a spec: the postcondition `TKeep(own_0, mem_0, mem)` and, at each loop head, the
+  invariant. Proved for a routine; for an assumed contract, part of A11 (SPEC.md). It is not one
+  of the spec's `ensures`, which name memory and so would bar callers with lifted slots (A13):
+  TKeep names no stack byte.
+- Used by `0x29968` and its callees, `0x398`, and the contracts `MemcpyF`, `AesKeyD`,
+  `AesBlockD`. A general form (every routine without value-checked stores keeps the V cells it
+  owns, computed over the call graph) waits for a second instance.
 
 ## What `pcv.py` features carry over
 

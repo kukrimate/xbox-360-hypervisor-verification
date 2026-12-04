@@ -6,6 +6,7 @@
 # 0x398: LPCR bit 62 (RMI, value 0x2) := r3 & 1, then a local TLB invalidation (tlbiel, sync,
 # isync: no effect on memory, A1); 0x384's tail (Rmi), called directly by the load/save handlers.
 routine RmiSet @ 0x398
+  keepst
   range 0x398 0x3c0
   modifies r3 r4 LPCR
   ensures  (LPCR ^ LPCR_0) & !0x2 == 0

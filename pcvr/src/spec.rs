@@ -35,6 +35,11 @@ pub struct Routine {
     /// `isolate`: each assertion of the routine is its own verification condition
     /// (`{:isolate_assertions}`), for a routine whose batches of cheap goals time out together
     pub isolate: bool,
+    /// `stack2`: an assumed contract's hole2 lies in its caller's stack (its requires say so)
+    pub stack2: bool,
+    /// `keepst`: the routine keeps the T count (TKeep, a postcondition and, for a routine, a loop
+    /// invariant; doc/pcvr-design.md §16)
+    pub keepst: bool,
     /// `keep K SZ AT [TO]`: the frame cell [r1_0 - K, + SZ) keeps, after AT (and before the
     /// instruction TO), the value it has at AT (doc/pcvr-design.md §15); AT's hint `kpI := mem;`
     /// captures the memory
@@ -189,6 +194,11 @@ pub fn parse(path: &str) -> Res<Vec<Routine>> {
             "hole2" => r.hole2 = Some(pair(rest)?),
             "loadfacts" => r.loadfacts = true,
             "isolate" => r.isolate = true,
+            "stack2" => r.stack2 = true,
+            "keepst" => {
+                r.keepst = true;
+                r.reveal.push("TKeep".into());
+            }
             "callas" => {
                 let w = words(rest);
                 if w.len() != 2 {

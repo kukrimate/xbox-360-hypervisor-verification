@@ -22,6 +22,12 @@ use crate::structure::{self, Code};
 const SPLIT_GUAR: &str = "  assert {:split_here} true;";
 
 /// The argument X of a hole's start written `RealAddr(X)`, if it is written so.
+/// StackHoleOK's arithmetic on the caller's terms, as plain facts: the opaque StackHoleOK hides it,
+/// and the goals after the call (a live slot's Clear) use it (0x3d's AesBlock call `0x56f4`)
+fn hole_facts(x: &str, n: &str, y: &str, m: &str) -> String {
+    format!("assert ({y}) - h1 < 0x2000 && ({m}) <= 0x2000 - (({y}) - h1) && ({x}) - ({y}) <= ({m}) && ({n}) <= ({m}) - (({x}) - ({y}));  // StackHoleOK's facts")
+}
+
 fn real_arg(t: &str) -> Option<&str> {
     let x = t.trim().strip_prefix("RealAddr(")?.strip_suffix(')')?;
     // the parentheses balance inside: the outer pair is RealAddr's own
@@ -163,6 +169,8 @@ struct W<'a> {
     invs: BTreeMap<usize, Vec<String>>,
     /// the postcondition's conjuncts, asserted at each return
     posts: Vec<String>,
+    // posts[..nframe]: the frame (MemPost, masks, unchanged registers); the rest the spec's
+    nframe: usize,
     /// the block being rendered is a loop header (its Inv statements are the loop's invariants)
     at_header: bool,
     /// `keep` cells (doc/pcvr-design.md §15)
@@ -361,15 +369,31 @@ impl W<'_> {
                         None => String::new(),
                     },
                     // a stack hole inside the routine's: its containment by EA arithmetic (HoleInStack)
+                    // (otherwise HoleInQ: the containment as a quantified goal, as before)
                     match (real_arg(&c.hole.0).filter(|x| x.starts_with("r1")), real_arg(&hl)) {
-                        (Some(x), Some(y)) => format!("  HoleInStack(h1, {}, c_len, {y}, {hn});", h(x)),
+                        (Some(x), Some(y)) => {
+                            let a = format!("h1, {}, c_len, {y}, {hn}", h(x));
+                            format!("  {}\n  assert StackHoleOK({a}) by {{ reveal StackHoleOK(); }} HoleInStack({a});", hole_facts(&h(x), "c_len", y, &hn))
+                        }
+                        _ => format!("  HoleInQ(h1, c_lo, c_len, {hl}, {hn});"),
+                    },
+                    // a `stack2` contract's second hole, likewise
+                    match (c.hole2.as_ref().filter(|_| c.stack2).and_then(|(a, _)| real_arg(a)), real_arg(&hl)) {
+                        (Some(x), Some(y)) => {
+                            let a = format!("h1, {}, c_len2, {y}, {hn}", h(x));
+                            format!("  {}\n  assert StackHoleOK({a}) by {{ reveal StackHoleOK(); }} HoleInStack({a});", hole_facts(&h(x), "c_len2", y, &hn))
+                        }
+                        _ if c.hole2.is_some() => format!("  HoleInQ(h1, c_lo2, c_len2, {hl}, {hn});"),
                         _ => String::new(),
                     },
                     format!("  {} := {cn}(h1, {}, {});  // by contract", outs.join(", "), name(ret), args.join(", ")),
+                    // the callee's preconditions and what follows the call, apart: together their cost
+                    // was heavy-tailed (0x29888's call: 28-123M by seed; 1M and 3-17M apart)
+                    SPLIT_GUAR.to_string(),
                     if c.hole2.is_some() {
-                        format!("  KeptCall2(h1, {hl}, {hn}, c_lo, c_len, c_lo2, c_len2, mem_0, {mem_in}, {mem_out}); KeptStackX2(h1, c_lo, c_len, c_lo2, c_len2, {mem_in}, {mem_out});")
+                        format!("  KeptCall2H(h1, {hl}, {hn}, c_lo, c_len, c_lo2, c_len2, mem_0, {mem_in}, {mem_out}); KeptStackX2(h1, c_lo, c_len, c_lo2, c_len2, {mem_in}, {mem_out});")
                     } else {
-                        format!("  KeptCall(h1, {hl}, {hn}, c_lo, c_len, mem_0, {mem_in}, {mem_out}); KeptStackX(h1, c_lo, c_len, {mem_in}, {mem_out});")
+                        format!("  KeptCallH(h1, {hl}, {hn}, c_lo, c_len, mem_0, {mem_in}, {mem_out}); KeptStackX(h1, c_lo, c_len, {mem_in}, {mem_out});")
                     },
                     {
                         let holes: &[(&str, &str)] = if c.hole2.is_some() { &[("c_lo", "c_len"), ("c_lo2", "c_len2")] } else { &[("c_lo", "c_len")] };
@@ -539,7 +563,12 @@ impl W<'_> {
                 self.line(ind, l);
                 // the postcondition on this path: a verification condition of its own
                 self.line(ind, "assert {:split_here} true;".into());
-                for p in self.posts.clone() {
+                // and each of the spec's postconditions one more: conjoined with the frame's, their
+                // cost was heavy-tailed (0x1f's exit, 0xb188: 11-159M by seed; at most 38M apart)
+                for (i, p) in self.posts.clone().into_iter().enumerate() {
+                    if i >= self.nframe {
+                        self.line(ind, "assert {:split_here} true;".into());
+                    }
                     self.line(ind, format!("assert {p};  // postcondition"));
                 }
                 self.line(ind, "return;".into());
@@ -858,6 +887,9 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
                 V::Mem if vmem => v.push(format!("MemPostV(mem_0, {})", name(d))),
                 V::Mem => {
                     v.push(format!("MemPost(h1, {hl}, {hn}, mem_0, {})", name(d)));
+                    if r.keepst {
+                        v.push(format!("TKeep(own_0, mem_0, {})", name(d)));
+                    }
                     for kp in keeps.iter().filter(|kp| kp.dom.contains(&bi) && kp.blk != bi && !kp.after.contains(&bi)) {
                         v.push(kp.inv(&name(d)));
                     }
@@ -891,13 +923,20 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
             posts.push(fr);
         }
     }
+    let nframe = posts.len();
     posts.push(at_exit(r.ghost.as_deref().unwrap_or("own == own_0")));
     for e in &r.ensures {
         posts.push(at_exit(e));
     }
+    // not one of r.ensures: TKeep names only the T count, never a stack slot, so a caller with
+    // lifted slots may call the routine (A13)
+    if r.keepst {
+        posts.push("TKeep(own_0, mem_0, mem)".into());
+    }
     let r_ = R { inl: &inl };
     let mut w = W {
         posts: posts.clone(),
+        nframe,
         n: n.clone(),
         f: &fo,
         preds: preds.clone(),
@@ -1029,6 +1068,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         hole2: None,
         mentions_mem,
         stackargs: None,
+        stack2: false,
     };
     let widths = sizes.iter().map(|(r, &s)| (r.clone(), ops::mask(s))).collect();
     let stats = Stats { blocks: fo.blocks.len(), values: decl.len() + inl.len(), phis: fo.blocks.iter().map(|b| b.phis.len()).sum(), lint, stages, widths };
@@ -1120,7 +1160,7 @@ fn header(n: &str, axiom: bool, vector: bool, f: &[String], written: &[String], 
     let ax = if axiom { "{:axiom} " } else { "" };
     l.push(format!("method {ax}{n}(h1: bv64, {retp}{}, own_0: bv16, mem_0: Mem)", f.iter().map(|x| format!("{x}_0: bv64")).collect::<Vec<_>>().join(", ")));
     l.push(format!("  returns ({}own: bv16, mem: Mem)", written.iter().map(|x| format!("{x}: bv64, ")).collect::<String>()));
-    l.push("  requires ValidH1(h1) && J(mem_0) && JR(mem_0) && JS(mem_0)".into());
+    l.push("  requires ValidH1(h1) && J(mem_0) && JR(mem_0) && JS(mem_0) && JT(mem_0)".into());
     if vector {
         // no locks held at the interrupt: StoreOK with no hole is then FreeStore (the vector's guarantee)
         l.push("  requires own_0 == 0".into());
@@ -1267,6 +1307,11 @@ pub fn gen_contract(p: &Program, r: &Routine) -> Res<(String, Contract)> {
     for e in &r.ensures {
         posts.push(at_exit(e));
     }
+    // not one of r.ensures: TKeep names only the T count, never a stack slot, so a caller with
+    // lifted slots may call the routine (A13)
+    if r.keepst {
+        posts.push("TKeep(own_0, mem_0, mem)".into());
+    }
     let reqs: Vec<String> = r.requires.iter().map(|e| at_entry(e)).collect();
     let mut l = vec![format!("// Generated by pcvr from {} -- do not edit.", r.file), if r.entry != 0 { format!("// The routine at {:#x}, by contract: ASSUMED (SPEC A11), its code not verified.", r.entry) } else { format!("// The call contract {n}: assumed here, verified by each routine that implements it.") }, String::new()];
     l.extend(header(n, true, false, &f, &written, &sizes, None, &reqs, &posts));
@@ -1274,7 +1319,7 @@ pub fn gen_contract(p: &Program, r: &Routine) -> Res<(String, Contract)> {
     if let Some(sa) = r.stackargs {
         stackargs_only(n, r, sa)?;
     }
-    let c = Contract { name: n.clone(), entry: crate::pcode::ea_of(r.entry), params: f, outs: written, saves: r.saves.clone(), hole, hole2: r.hole2.clone(), mentions_mem, stackargs: r.stackargs };
+    let c = Contract { name: n.clone(), entry: crate::pcode::ea_of(r.entry), params: f, outs: written, saves: r.saves.clone(), hole, hole2: r.hole2.clone(), mentions_mem, stackargs: r.stackargs, stack2: r.stack2 };
     Ok((l.join("\n") + "\n", c))
 }
 

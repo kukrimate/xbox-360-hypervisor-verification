@@ -155,6 +155,16 @@ Goals, for every reachable state and every thread:
     (`AesCbcD`) and RC4 `0x20060` (`RngD`, as `RngF`); their outputs the caller's frame (a second
     hole) or `BufOK` memory. SHA-1's update `0x22bd0` and AES-CBC count the low word of a length
     only (`cmplwi`, `rlwinm` at `0x22c5c`), as memset does (`MemsetA`, §5.4).
+  - for 0x61, 0x68 and 0x71 (2026-12-03): SHA-1's init, update and final `0x226f0`, `0x22bd0`,
+    `0x22cf0` through `0xb4e8`, `0xb4f0`, `0xb4e0` (`ShaInit`, `ShaUpd`, `ShaFin`: the context
+    and output in the caller's frame); the digest `0x23330` (`Digest2`: SHA-1 of two ranges and
+    `0x23278`'s mix, stack 0x390, no globals or locks; its update overruns its context if the two
+    lengths' low words reach 2^32 together, which its requires exclude, FINDINGS D22); RSA-2048
+    `0x20680` (`Rsa2048`, its stack 0x700); AES's key schedule as `AesKeyD2` (the context in the
+    caller's frame as a second hole).
+  - The count of the import-shim table (§4.9) is kept by `MemcpyF`, `AesKeyD` and `AesBlockD`
+    (`keepst`, 2026-12-04): each stores only in its holes, which its requires put in the stack or
+    in `BufOK` memory, and neither covers the count.
 - **A12 proof checking** *(user)*: Dafny 4.11.0, its Boogie, and Z3 4.12.1 as that release bundles
   it (`setup.sh` pins the release by its hash). `run.sh` runs Z3 with `smt.case_split=1` and
   `smt.relevancy=1`. Also trusted:
@@ -318,6 +328,16 @@ OPEN_M(0) = first(M 0); OPEN_M(i) = first(M i) ∨ (OPEN_M(i−1) ∧ ¬last(M(i
   settings S; only store `0x3fd8`), since its first consumers 0x54-0x5b and `Mirror` (2026-12-03).
   So is 0x1_6398 (= B + 0x4000, the Ex key vault V; only store `0x3fc8`), since its first consumers
   0x4e, 0x4f, 0x50 and 0x51 (2026-12-03).
+
+### 4.9 Import-shim table (per store; read under the paging lock)
+- JT: the count of the import-shim table T = RA [0x102_0001_6720, 0x102_0001_6920) (r2 + 0x1_6720:
+  flags halfword, count halfword at +2, 8-byte entries from +8) is at most 0x3f
+  (`platform/Hv.dfy`: `JT`, `TCount`). The loops over the entries (`0x2bb48`, `0x2bb98` and the
+  reader `0x2a740`) are bounded by the count in memory, so their accesses stay in T only while it
+  holds. Every access to T is under 0x6920 (census, §5.5); the count's one writer is `0x2bdf0` in
+  `0x2bca8`, which stores count + 1 after checking count < 0x3f, a value-checked store (`StoreV`).
+  The count is not an owned cell but a rely-only one of 0x6920 (§5.5): no other thread writes it
+  while a thread holds 0x6920. That boot establishes JT is obligation 1, as for J, JR, JS.
 
 ## 5. Obligations
 ### 5.1 Obligations
@@ -508,6 +528,23 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   writes into D1, hashed HV memory), 0x63 (`0x2dc90`, load a sealed or distribution list: at the
   version := 0xffffffff after a failure, and at D1's header cleared), and 0x65 (`0x2dfe0`, export
   S0: at the copy `0x2e080` and the seal `0x2e0d4`, whose length is S0's, not the kernel's: D21).
+- VERIFIED (`specs/license.pcvs`): 0x68 (`0x301c0`, set the license L = r2 + 0x1_6e60 under its
+  lock 0x6e54: the kernel's blob copied to its frame, hashed (SHA-1, `0xb4e8`/`0xb4f0`/`0xb4e0`)
+  and checked against its RSA signature (`RsaVerify`) and the nonce r2 + 0x1_6e98, which
+  `0x30000` (`NewNonce`, RNG) draws anew).
+- VERIFIED (`specs/imgkey.pcvs`): 0x61 (`0x2b6d8`, transform an image key: the kernel's
+  0x174-byte header copied to its frame, digested (`0x23330`), checked against its RSA
+  signature (`0x20680`) and a block of it AES-decrypted into the kernel's buffer, in `0x29a68`,
+  `ImgKey`) and `DvdCmp` (`0x24d58`). What the model does not show: the digest's length is the
+  kernel's, unchecked in 0x61 (FINDINGS D22).
+- VERIFIED (`specs/shim.pcvs`): 0x71 (`0x2be60`, the import-shim table T under 0x6920, §4.9:
+  clear, set, unset or append an entry) and its routines: `0x2bb48` (`ShimFind`), `0x2bb98`
+  (`ShimClear`), `0x2bbe8` (`ShimSet`), `0x2bc48` (`ShimUnset`), `0x2bca8` (`ShimAdd`: a
+  0x2c-byte header read from the kernel, its first block AES-decrypted and checked, then the
+  entry appended and the count incremented, JT), the kernel read `0x29968` (`KRead`: per page,
+  the address translated by `0x29838`, `Xlate`, then a memcpy into the caller's frame) and the
+  PTE helpers `0x57c`, `0x5a8`, `0x297f0`. The count is the same at `0x2bdcc` as at its check
+  `0x2bce8` because every callee in between keeps it (`keepst`, doc/pcvr-design.md §16).
 - FAILS, only at its write into a key slot (the key area's slots are written with no lock, §5.5;
   `specs/keys.pcvs`): 0x33 (`0x7db0`, generate a random key: the RNG call `0x7e74` over the slot).
   Its callee `0x73c0` (`KeyScan`: the key ids' slots scanned, then `Flags`) and `0x7310`
@@ -518,7 +555,7 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   `LineCopy`) and its copy back `0x3358` (`KPageOut`, a tail call), `0x398` (`RmiSet`), the seals
   `0x36a8` (`Seal`, 0x4000 bytes) and `0x6828` (`SetSeal`, 0x400) and the opens `0x3760` (`Open`)
   and `0x6760` (`SetOpen`), each for a `BufOK` blob, and `0x2b70` (`SetBump`, loads only).
-- ASSUMED (the dispatcher's result depends on them): the other 46 distinct targets of the table.
+- ASSUMED (the dispatcher's result depends on them): the other 43 distinct targets of the table.
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
   0x6b and others (stores into the key area at 0x76_01ee_0000 through the pointers
   boot writes at r2 + 0x1_63c0..0x1_6660, §5.5: the census finds most of it written with no lock, an
@@ -675,7 +712,13 @@ doc/pcvr-design.md §10), and D.lo/D.hi wait for the monitor invariants.
 | 0x176_01ee_fc00-0xfd40 (the key table, B + 0xfc00) | 0x6668 (0x40) | written by 0x6a (AES-CTR output) and 0x6b (`stb` at 0x30ce8), both under 0x6668; the census of every key-area pointer finds no other writer (below). Added 2026-12-03 for 0x6a. |
 | 0x102_0001_000c-0x0020 | 0x6e50 (0x2000) | the DVD state written with 0x1_6e10/0x1_6e14 (already cells of 0x6e50) by `0x25138` and `0x25a18`, under 0x6e50 (taken directly, or kept by the conditional acquire `0x25970`); the one unlocked writer `0x26828` has no caller (initialisation). Added 2026-12-03 for 0x2f. |
 | 0x102_0001_66b4, 0x102_0001_66ec (bytes) | 0x6920 (0x80) | D+0x34 of the two region descriptors (§4.3 calls them monitor invariants of the paging lock 0x6920; JD/JA do not constrain +0x34); the only writer, `0x2a0fc` (0x1b), holds 0x6920. Added 2026-12-03 for 0x1b. |
+| 0x102_0001_6e60-0x6e9c (the license L and its nonce, r2 + 0x1_6e60, + 0x1_6e98) | 0x6e54 (0x4000) | every access is under 0x6e54: `0x30000` (new nonce), `0x30050` (lookup), 0x67 (`0x30170`) and 0x68 (`0x301c0`); `0x29610`'s `subi r6,r9,0x6e60` is r2 + 0x2_91a0, unrelated (census 2026-12-03). Added for 0x68. |
+| 0x102_0001_6720-6722, 0x102_0001_6724-6920 (T's flags and entries; its count 0x6722 is rely-only, below) | 0x6920 (0x80) | T is accessed only by 0x71 (`0x2be60`) and its helpers `0x2bb48`, `0x2bb98`, `0x2bbe8`, `0x2bc48`, `0x2bca8` (only 0x71 calls them), all under 0x6920, and read by `0x2a740` from `0x2a7d0`, which holds 0x6920 from `0x2a81c` (census 2026-12-03). Added for 0x71. |
 | 0x102_0001_0338-0x0340, 0x102_0001_0348-0x0350 (the A words of the two user contexts) | 0x62c0 (0x1) | the PTE/context census (2026-12-03, every access to r2 + 0x1_0130..0x1_0350, by an r2-offset scan and the two accessors `0x5d8`/`0x5ec`): written only by 0x1f (`0x31e58`, `0x31e64`) and 0x20 (`0x31ed8`, `0x31edc`), both under 0x62c0; read without the lock by the user-mode refill (`0x1390`). The roots and SLB tables beside them are value-checked (JR, JS). Added 2026-12-03 for 0x1f, 0x20. |
+
+Rely-only cells (2026-12-04, for 0x71): T's count, RA [0x102_0001_6722, +2), is in `OwnedR` for
+0x6920 (0x80) by the T census above; its stores are value-checked (JT, §4.9), so it is not an
+`OwnedCell`.
 
 Rely-only cells (2026-12-03, for 0x3d): the PTE table, RA [0x168_01f5_0000, +0x8000), is in
 `OwnedR` for the paging lock 0x6920 (0x80): while a thread holds 0x6920, no other thread writes a
@@ -693,9 +736,9 @@ the table (J excludes a mapping of it: selector 1 with w = 0x68). `0x29760` writ
 kept elsewhere in memory, or stores on paths outside the acquire-release order, are not seen.
 Needed by `0x29838`, which reads one PTE twice and combines the two reads (with an unlocked writer
 the result could mix two entries). The refill handlers read PTEs without the lock (reads are
-unaffected). Still to check: the lock discipline of `0x29838`'s other callers (`0x29968`,
-`0x29be8`, `0x2afe0`, `0x2bf60`, `0x2c068`, `0x2c300`, `0x2c4a0`; `0x2a7d0` holds 0x6920), their
-own proofs' matter.
+unaffected). `0x29968`, verified, holds it through its one caller `0x2bca8` (0x71). Still to
+check: the lock discipline of `0x29838`'s other callers (`0x29be8`, `0x2afe0`, `0x2bf60`,
+`0x2c068`, `0x2c300`, `0x2c4a0`; `0x2a7d0` holds 0x6920), their own proofs' matter.
 
 Not added, with the reason:
 - r2 + 0x1_0130 and 0x1_0330 (written by 0x20 under 0x62c0): 0x1_0330/0x1_0340 are JR's roots

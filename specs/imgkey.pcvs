@@ -1,0 +1,59 @@
+# 0x61 (HvxImageTransformImageKey) and its routines. FINDINGS D22: 0x61 does not bound the
+# header's signed length before hashing it (0x29a68), as 0x11 and 0x62 do; reads only.
+
+# 0x24d58 (16 bytes at r3): under the DVD lock 0x6e50, 1 if the DVD state is set (r2 + 0x1_000c)
+# and its 16 bytes at r2 + 0x1_0010 equal r3's (Cmp), else 0. Loads only, besides its frame.
+routine DvdCmp @ 0x24d58
+  range 0x24d58 0x24dd4
+  calls Lock Release Cmp
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca r2Save
+  saves    r1 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x300 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_6e50)) == 0
+  frame    0x70
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+
+# 0x29a68 (an image header r3 in the caller's frame, an AES context r4 or 0): digest (Digest2) of
+# [hdr + 0x100, + hdr[0x100] - 0x100) -- the length word unbounded here (FINDINGS D22) -- and the
+# header's first 0x100 bytes (a signature, MemcpyF to its frame) checked (Rsa2048) under the key
+# r2 + 0x1_08b8 with r2 + 0x1_0554 or 0x1_0548; if valid and r4 != 0, the AES key schedule of the
+# image key (r2 + 0x1_0cf8, or the HV key at EA 0x54) into r4 (AesKeyD). Returns 0 if valid.
+routine ImgKey @ 0x29a68
+  range 0x29a68 0x29b50
+  range 0xa858 0xa870
+  inline 0xa808 0xa81c 0x29a70
+  calls Check204 Digest2 MemcpyF Rsa2048 AesKeyD2
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r28 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0xaa0 <= r1 - h1 && r1 - h1 <= 0x1c00
+  requires r4 == 0 || r4 - r1 <= 0x400 - 0x1f0 - 0x160   # the AES context in the caller's frame
+  requires r3 - r1 <= 0x400 - 0x174                      # the header in the caller's frame
+  frame    0x190
+  # Rsa2048's stack below the frame, up to AesKeyD's context r4 in the caller's frame
+  hole     RealAddr(r1 - 0x890), if r4 == 0 then 0x890 else 0x890 + (r4 - r1) + 0x160
+  buffer   -0x140 0x114   # the signature, the digest
+  isolate   # batches of cheap goals time out together
+  reveal   RealAddr, LockBit, ValidH1, StackR, InR
+
+# 0x61 (stub 0xb2a0, K = 0xf8 -> far 0x2b6d8, HvxImageTransformImageKey): for a page-aligned
+# kernel buffer r3 of r4 = 0x174 bytes, if EA 0x30 has 0x92 and 0x1 and r2 + 0x1_6618 bit 1:
+# copies it to its frame (KBuf, MemcpyF), optionally matches +0x138 against the DVD state
+# (DvdCmp), and with the image key ImgKey grants (signature over the header) decrypts the
+# header's 16 bytes at +0x148 into the kernel's buffer + 0x148 (AesBlockD). FINDINGS D22: the
+# header's signed length (+0x100) is not bounded first, as 0x11 and 0x62 do.
+routine H61 @ 0xb2a0
+  range 0xb2a0 0xb2a4
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x2b6d8 0x2b810
+  implements Handler
+  calls Check204 KBuf MemcpyF DvdCmp ImgKey AesBlockD
+  stops 0x218
+  jumps 0x7d4 0x2b6d8
+  frame 0x340
+  buffer -0x2f0 0x2d4   # the AES context, the header copy
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf78), 4) == 0x2b6d8; }
+  hint 0x2b7f0 RawBuf(h1, own, r5, 0x10, r5 & 0x3fff_ffff);
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit

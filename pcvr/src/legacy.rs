@@ -580,6 +580,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &Cfg, slots: &[Slot], contracts: &BTre
         hole2: None,
         mentions_mem,
         stackargs: None,
+        stack2: false,
     };
     Ok((l.join("\n") + "\n", contract))
 }

@@ -346,6 +346,28 @@ and version (+0x18). Verified by reading and by the proofs (2026-12-03, `specs/r
 - The kernel's r4 is checked on its low word only (`cmplw` at `0x2deb4`, `0x2e024`) but passed
   whole; every use counts the low word (AES-CBC, SHA-1 `0x22c5c`, memset `0xad48`): no effect.
 
+## D22 (low): 0x61 hashes the kernel's header length unchecked: up to 4 GB read from the HV stack
+0x61 (`0x2b6d8`, HvxImageTransformImageKey) copies the kernel's 0x174-byte header (r4 must be
+0x174, `0x2b714`) into its frame and passes it to `0x29a68`. That routine digests (`0x23330`,
+SHA-1) [hdr + 0x100, + hdr[0x100] - 0x100) before checking the header's RSA signature
+(`0x20680`), so the length word is the kernel's, unauthenticated. Verified by reading and by the
+proofs (2026-12-03, `specs/imgkey.pcvs`; footprint census of `0x23330` and `0x20680`):
+- **The read.** `0x23330` takes the low word of hdr[0x100] - 0x100 as its length. A value below
+  0x100 wraps to nearly 2^32, a larger one to that many bytes. The SHA-1 update reads from the
+  header in 0x61's frame upward: the rest of the HV stack, then whatever the addresses beyond map
+  to. The digest is only compared with the signature's, never returned, so nothing is disclosed.
+  The effect is a long stall or a fault in the HV: denial of service.
+- **The others bound it.** `0x29a68` has three callers. 0x11's path (`0x2c990`, check at
+  `0x2ca34`-`0x2ca44`) and 0x62's path (`0x2b818`, at `0x2b8e4`-`0x2b8f0`) bound the word to
+  [0x104, 0x174] first. 0x61 does not.
+- **The model does not show it.** Loads are unconstrained in the model (only stores are guarded),
+  so 0x61 verifies. `0x23330`'s contract requires its two lengths' low words to sum below 2^32;
+  0x61 passes 0 as the second length, so the requirement holds.
+- **A latent overrun, excluded.** The SHA-1 update `0x22bd0` writes past its context when the
+  buffered count plus the low word of the length reaches 2^32 (census). In `0x23330` that needs
+  the first length near 2^32 and a second length. Its two callers pass 0 as the second length
+  (`0x29a68`; `0x26b10`, whose first is 0x4cb), and the contract's requirement excludes it.
+
 ## Decisions (user)
 - JP and JH stay invariants; D2 and D4 are their known violations.
 - No assumption about image placement is added to exclude D4.
