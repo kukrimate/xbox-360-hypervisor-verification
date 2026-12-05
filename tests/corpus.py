@@ -12,16 +12,21 @@ verifying.
 Each verification condition is capped by Z3's resource count (RLIMIT, default 400M), which does not
 depend on the machine's load. It is not reproducible either: the same condition has cost from 28M to
 137M in different runs (doc/pcvr-design.md, "Measuring"), so the cap is ~3x the worst seen. The time
-limits (VTL 120 s per condition, 300 s per routine) are only a backstop.
+limits (VTL 300 s per condition, WALL 10800 s per routine) are only a backstop: under the corpus's
+load some of 0x36's goals take 150-270 s within the cap, its head about 6500 s at 10 cores (§20).
+JOBS (default 2) routines verify at once, each with CORES (default 12) solver processes and
+112/JOBS GB of memory (MEM): each solver holds a copy of the method's conditions, and one of 0x36's
+pieces (H36_c4b90) took more than 37 GB at 10 cores (killed by the cgroup's OOM killer).
 
 A failure is reported at the instruction whose `// @0x...` comment precedes the failing line.
 """
 import os, re, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
 
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(H, "out")
 # in dependency order: a routine may call those before it
-SPECS = ["handler", "lock", "release", "getversion", "memset", "far", "h5d", "refill", "syscall", "helpers", "assumed", "handlers", "farstubs", "farlocks", "kbuf", "settings", "exvault", "keys", "rsa", "revoke", "revlist", "license", "imgkey", "shim"]
+SPECS = ["handler", "lock", "release", "getversion", "memset", "far", "h5d", "refill", "syscall", "helpers", "assumed", "handlers", "farstubs", "farlocks", "kbuf", "settings", "exvault", "keys", "rsa", "revoke", "revlist", "license", "imgkey", "shim", "bootldr"]
 
 def expected():
     exp = set()
@@ -67,23 +72,32 @@ def main():
     if not re.search(r"\d+ verified, 0 errors\s*$", pf.stdout.strip()):
         print("tests/Platform.dfy: " + pf.stdout.strip()); return 1
     print("tests/Platform.dfy: " + pf.stdout.strip().splitlines()[-1])
-    names = re.findall(r"^(\w+): (?:\d+ instructions|contract|data tables)", tr.stdout, re.M)
-    env = dict(os.environ, CORES=os.environ.get("CORES", "8"), VTL=os.environ.get("VTL", "120"))
-    got = set(); bad = 0
-    for n in names:
+    # a routine with cut points is a file per method (doc/pcvr-design.md §20): "NAME_cADDR: cut of NAME"
+    names = re.findall(r"^(\w+): (?:\d+ instructions|contract|data tables|cut of)", tr.stdout, re.M)
+    jobs = int(os.environ.get("JOBS", "2"))
+    # run.sh caps each run's memory (MEM): share 112 GB of the 128 GB among the parallel runs
+    wall = os.environ.get("WALL", "10800")
+    env = dict(os.environ, CORES=os.environ.get("CORES", "12"), VTL=os.environ.get("VTL", "300"), WALL=wall,
+               MEM=os.environ.get("MEM", f"{112 // jobs}G"))
+    def verify(n):
         f = os.path.join(OUT, n + ".dfy")
-        log = os.path.join(OUT, n + ".log")
-        r = subprocess.run(["timeout", "300", os.path.join(H, "run.sh"), f, "--resource-limit", rlimit,
-                            "--log-format", f"text;LogFileName={log}"], capture_output=True, text=True, env=env, cwd=OUT)
-        rc = [int(x) for x in re.findall(r"Resource count: (\d+)", open(log).read())] if os.path.exists(log) else []
+        r = subprocess.run(["timeout", wall, os.path.join(H, "run.sh"), f, "--resource-limit", rlimit,
+                            "--progress", "Batch"], capture_output=True, text=True, env=env, cwd=OUT)
+        # each goal's cost from the progress lines: Dafny's text logger aborted (SIGABRT) on 0x36's
+        # pieces after ~20 minutes, the same runs without it verified
+        rc = [int(x) for x in re.findall(r"resource count: (\d+)", r.stdout)]
         lines = open(f).read().split("\n")
         errs = sorted({(n, at_pc(lines, int(m))) for m in re.findall(rf"{n}\.dfy\((\d+),\d+\): Error", r.stdout)})
         summ = re.search(r"\d+ verified, \d+ errors?(, \d+ (time outs?|out of resource))*", r.stdout)
-        print(f"{n}: {summ.group(0) if summ else 'no result (exit %d)' % r.returncode}; largest {max(rc, default=0) / 1e6:.1f}M"
-              + "".join(f"; fails at {e[1]}" for e in errs))
-        if not summ:
-            bad += 1
-        got.update(errs)
+        return (f"{n}: {summ.group(0) if summ else 'no result (exit %d)' % r.returncode}; largest {max(rc, default=0) / 1e6:.1f}M"
+                + "".join(f"; fails at {e[1]}" for e in errs)), errs, bool(summ)
+    # JOBS routines at once, CORES solvers each: the verdicts do not depend on the load (resource caps)
+    got = set(); bad = 0
+    with ThreadPoolExecutor(jobs) as ex:
+        for line, errs, ok in ex.map(verify, names):
+            print(line, flush=True)
+            bad += not ok
+            got.update(errs)
     exp = expected()
     for e in sorted(got - exp):
         print(f"UNEXPECTED failure: {e[0]} at {e[1]}"); bad += 1

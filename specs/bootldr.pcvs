@@ -1,0 +1,342 @@
+# 0x36 (HvxKeysSaveBootLoader, `0x42d8`): the bootloader chain checked in a crypted view of the
+# kernel's buffer (FINDINGS D18, D19), and the contracts of its far callees.
+# 0xb4b8 (far stub, li r11,0x204; b 0x77c -> far 0x23170): the RC4 key schedule: the state [r3,
+# r3 + 0x102) from the key at r4 of r5 bytes (read only). Read 2026-12-03: a leaf, no stack; stores
+# 32 doublewords, a halfword at r3 + 0x100 and 0x100 byte swaps, all in the state. The state in
+# the caller's frame. Assumed (A11).
+contract Rc4Init @ 0xb4b8
+  reads    r1 r3 r4 r5 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r3 - r1 <= 0x400 - 0x102
+  hole     RealAddr(r3), 0x102
+
+# 0xb4b0 (far stub, li r11,0x200; b 0x77c -> far 0x23218): RC4 with the state r3 (0x102 bytes,
+# updated) over [r4, r4 + r5) in place. Read 2026-12-03: a leaf, no stack; returns at once if r5's
+# low word is 0, else CTR = r5 (all 64 bits): r5 is bounded. The state in the caller's frame, the
+# buffer `BufOK`. Assumed (A11).
+contract Rc4Run @ 0xb4b0
+  reads    r1 r3 r4 r5 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r3 - r1 <= 0x400 - 0x102
+  requires r5 <= 0x80_0000 && BufOK(h1, own, r4, r5)
+  hole     RealAddr(r3), 0x102
+
+# 0xb4c8 (far stub, li r11,0x20c; b 0x77c -> far 0x232f0): a 16-byte running sum at r3 (two
+# doublewords, updated) over r5's low word of words at r4 (read only). Read 2026-12-03: a leaf, no
+# stack, stores only [r3, r3 + 0x10). In the caller's frame. Assumed (A11).
+contract Sum16 @ 0xb4c8
+  reads    r1 r3 r4 r5 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r3 - r1 <= 0x400 - 0x10
+  hole     RealAddr(r3), 0x10
+
+# 0xb4f8 (far stub, li r11,0x224; b 0x77c -> far 0x23450): a byte-wise keyed transform of [r3, r3 +
+# r4's low word) in place, forward or back by r5 (0 or not). Read 2026-12-03: a leaf, no stack,
+# stores only those bytes. The buffer `BufOK`. Assumed (A11).
+contract Obf @ 0xb4f8
+  reads    r1 r3 r4 r5 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires BufOK(h1, own, r3, r4 & 0xffff_ffff)
+  hole     0, 0
+
+# 0xb458 as HmacSha for 0x36: the MAC goes to a buffer BufOK allows (the view, `0x49d8`) or to the
+# caller's frame window [r1 + 0x230, r1 + 0x250) (0x36's two 16-byte digests), the second hole.
+contract HmacShaH @ 0xb458
+  stackargs 0x50 0x10
+  reads    r1 r3 r4 r5 r6 r7 r8 r9 r10 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires Load(mem, RealAddr(r1 + 0x5c), 4) == 0 || (var o := Load(mem, RealAddr(r1 + 0x50), 8); var n := if Load(mem, RealAddr(r1 + 0x5c), 4) < 0x14 then Load(mem, RealAddr(r1 + 0x5c), 4) else 0x14; BufOK(h1, own, o, n) || (0x230 <= o - r1 && o - r1 <= 0x250 - n))
+  requires 0x6c0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x4c0), 0x4c0
+  hole2    RealAddr(r1 + 0x230), 0x20
+
+# 0xb4a0 as Rc4 for 0x36, with the two holes the reading of it gives (assumed.pcvs, `Rc4`;
+# SPEC A11): its frame below r1 (0x70) and the buffer [r3, r3 + r4), not the caller's frame
+# between them, where 0x36 keeps the buffer's size (r1_0 - 0x194) across the call at 0x43a8.
+contract Rc4H @ 0xb4a0
+  reads    r1 r2 r3 r4 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r2 == 0x2_0000_0000 && own & LockBit(RealAddr(r2 + 0x1_6a90)) == 0
+  requires r4 <= 0x100 && r3 - r1 <= 0x400 - r4
+  requires 0x280 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x70), 0x70
+  hole2    RealAddr(r3), r4
+
+routine H36 @ 0x42d8
+  range 0x42d8 0x4f88
+  range 0xa820 0xa870
+  inline 0xa7d0 0xa81c 0x42e0
+  implements Handler
+  calls Check204 KBuf MemcpyF Rc4H RngF RmiSet KPage Obf Sum16 HmacShaH Rc4Init Rc4Run Memset KPageOut
+  callas 0x43a8 Rc4H
+  callas 0x4494 RngF
+  callas 0x4698 RngF
+  callas 0x4864 RngF
+  callas 0x4968 RngF
+  callas 0x4ae0 RngF
+  callas 0x4c20 RngF
+  callas 0x4e7c RngF
+  stops 0x218
+  frame 0x350
+  buffer -0x1a0 0x80   # the kernel's outer header (memcpy at 0x4344), read back
+  buffer -0x300 0x10   # HmacSha's stack arguments (r1 + 0x50, r1 + 0x5c)
+  loadfacts
+  isolate
+  keep 0x194 4 0x4348   # the buffer's size, read again at 0x4f1c, 0x4f28 (memset, copy back)
+  # HmacShaH's stack arguments (its precondition reads them in memory): the MAC's address at
+  # r1 + 0x50 and its length at r1 + 0x5c, each kept from after its store (the step after the
+  # store keeps the stack cell: FrameLoadEnv) to the call's return
+  keep 0x300 8 0x4654 0x4668
+  hint 0x4654 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x463c 0x4668
+  hint 0x463c { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x46bc 0x46cc
+  hint 0x46bc { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x46a8 0x46cc
+  hint 0x46a8 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x4820 0x4834
+  hint 0x4820 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x4808 0x4834
+  hint 0x4808 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x4888 0x4898
+  hint 0x4888 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x4874 0x4898
+  hint 0x4874 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x49d0 0x49dc
+  hint 0x49d0 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x49ac 0x49dc
+  hint 0x49ac { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x4a94 0x4ab0
+  hint 0x4a94 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x4a7c 0x4ab0
+  hint 0x4a7c { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x4b04 0x4b14
+  hint 0x4b04 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x4af0 0x4b14
+  hint 0x4af0 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x4bd4 0x4bf0
+  hint 0x4bd4 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x4bbc 0x4bf0
+  hint 0x4bbc { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x4c44 0x4c54
+  hint 0x4c44 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x4c30 0x4c54
+  hint 0x4c30 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x4cb8 0x4cc8
+  hint 0x4cb8 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x4ca0 0x4cc8
+  hint 0x4ca0 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x4d8c 0x4d9c
+  hint 0x4d8c { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x4d74 0x4d9c
+  hint 0x4d74 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x4dbc 0x4dcc
+  hint 0x4dbc { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x4da8 0x4dcc
+  hint 0x4da8 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x4df8 0x4e08
+  hint 0x4df8 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x4de0 0x4e08
+  hint 0x4de0 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x4e38 0x4e4c
+  hint 0x4e38 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x4e20 0x4e4c
+  hint 0x4e20 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x300 8 0x4ea0 0x4eb0
+  hint 0x4ea0 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x2f4 4 0x4e8c 0x4eb0
+  hint 0x4e8c { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InStack, InR, LockWord, OwnedCell, LockBit, CView
+
+# The buffer (SPEC §5.4, 0x36): N := the header word at r1_0 - 0x194 (0x80 <= N <= 0x80_0000), spelled
+# as in the keep's snapshot (kp0: one term throughout, the memory's cell equal to it by the `keep`)
+# bytes in the crypted view V (KPage, kept in its slot at r1 + 0x70: sl_m2e0). Stage k is a 16-byte
+# header at V + off (its magic and length L), then L rounded up to 16 bytes; each stage checks that
+# it fits in the bytes left (N - off). The far callees that write the view (Obf, RngF, Rc4Run, the
+# memset on the error path) get a sub-range [V + k, + m) of it: CViewBuf. The plain stores into it
+# (0x4950-0x49c4: stage 1 or 2's key area zeroed and patched): CViewStore.
+  hint 0x434c { assert RealAddr(r1 + 0x1bc) == RealAddr(r1_0 - 0x194); Load4Low(kp0, RealAddr(r1_0 - 0x194)); assert Load(kp0, RealAddr(r1_0 - 0x194), 4) == r27; }   # N as loaded (r27)
+# each cut's facts, asserted where their registers take their last values (a small context; at the
+# cut the same terms: a syntactic match, where across ring identities Z3 bit-blasts, §20); stages 1
+# and 2 by StageNext at their checks (0x4578, 0x47d0)
+  hint 0x4510 { assert r30 == sl_m2e0 + r9; assert r9 <= Load(kp0, RealAddr(r1_0 - 0x194), 4); assert r8 == Load(kp0, RealAddr(r1_0 - 0x194), 4) - r9; assert 0x3e0 <= r8; }
+  hint 0x4aac { assert r22 == Load(kp0, RealAddr(r1_0 - 0x194), 4) - r26; assert r26 <= Load(kp0, RealAddr(r1_0 - 0x194), 4); }
+  hint 0x4bec { assert r27 == Load(kp0, RealAddr(r1_0 - 0x194), 4) - r28; assert r28 <= Load(kp0, RealAddr(r1_0 - 0x194), 4); }
+# the bytes left after the next stage's header, `N - (r31 - V)` with r31 := r30 + 0x20 just set:
+# StageNext's bound on r25 is about `N - ((r30 + 0x20) - V)`, and Z3 does not carry it to the
+# equal term without bit-blasting (100M-400M at the cut call); LeEq states it (§20)
+  hint 0x4634 { UnpackStage(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30, r31, r26, r22); }
+  hint 0x4800 { UnpackStage(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30, r31, r26, r22); }
+  hint 0x4680 { LeEq(r25, Load(kp0, RealAddr(r1_0 - 0x194), 4) - (r31 - sl_m2e0), Load(kp0, RealAddr(r1_0 - 0x194), 4) - ((r30 + 0x20) - sl_m2e0)); }
+  hint 0x484c { LeEq(r25, Load(kp0, RealAddr(r1_0 - 0x194), 4) - (r31 - sl_m2e0), Load(kp0, RealAddr(r1_0 - 0x194), 4) - ((r30 + 0x20) - sl_m2e0)); }
+  hint 0x4b3c { assert 0x10 <= r22; }
+  hint 0x4cf0 { assert 0x10 <= r27; }
+# the far callees' ranges in a stage [V + a, + l) (CViewIn: a <= N, l <= N - a from the stage's checks)
+  hint 0x468c { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30 - sl_m2e0, r25 + 0x20, 0x20, r5); }
+  hint 0x4698 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30 - sl_m2e0, r25 + 0x20, 0x10, 0x10); }
+  hint 0x4734 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31 - sl_m2e0, r25, 0, r25); }
+  hint 0x4858 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30 - sl_m2e0, r25 + 0x20, 0x20, r5); }
+  hint 0x4864 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30 - sl_m2e0, r25 + 0x20, 0x10, 0x10); }
+  hint 0x4968 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31 - sl_m2e0, r25, 0, 4); }
+  hint 0x49d8 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31 - sl_m2e0, r25, 0x10, 0x10); }   # the MAC into the view
+  hint 0x49f8 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31 - sl_m2e0, r25, 0, r25); }
+  hint 0x4ad4 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30 - 0x10 - sl_m2e0, r29 + 0x20, 0x20, r5); }
+  hint 0x4ae0 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30 - 0x10 - sl_m2e0, r29 + 0x20, 0x10, 0x10); }
+  hint 0x4b30 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30 - 0x10 - sl_m2e0, r29 + 0x20, 0x20, r5); }
+  hint 0x4c14 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31 - 0x10 - sl_m2e0, r29 + 0x20, 0x20, r5); }
+  hint 0x4c20 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31 - 0x10 - sl_m2e0, r29 + 0x20, 0x10, 0x10); }
+  hint 0x4ce4 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31 - 0x10 - sl_m2e0, r29 + 0x20, 0x20, r5); }
+  hint 0x4e70 { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31 - 0x10 - sl_m2e0, r30 + 0x20, 0x20, r5); }
+  hint 0x4e7c { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31 - 0x10 - sl_m2e0, r30 + 0x20, 0x10, 0x10); }
+  hint 0x4ecc { CViewIn(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31 - 0x10 - sl_m2e0, r30 + 0x20, 0x20, r5); }
+# each stage's checks, stated once after the last (the 32-bit compares, read in a small context),
+# and the cursor's next values bounded (StageBound: off + len <= N, left - len <= N - (off + len))
+  hint 0x44fc { assert r29 <= r27; assert r28 == r27 - r29; assert r29 <= r9; assert r9 - r29 <= r28 - 0x3e0; assert r9 + 0x3e0 <= r27; }
+  hint 0x4578 { assert r31 <= r8; assert 0x3e0 <= r31; StageBound(Load(kp0, RealAddr(r1_0 - 0x194), 4), r9, r8, r31, r8 - r31); StageBound(Load(kp0, RealAddr(r1_0 - 0x194), 4), r9, r31, 0x20, r31 - 0x20); StageNext(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30, r9, r8, r31); }
+  hint 0x47d0 { assert r30 == sl_m2e0 + r26; assert r10 == r22; assert r31 <= r22; assert 0x3e0 <= r31; StageBound(Load(kp0, RealAddr(r1_0 - 0x194), 4), r26, r22, r31, r22 - r31); StageBound(Load(kp0, RealAddr(r1_0 - 0x194), 4), r26, r31, 0x20, r31 - 0x20); StageNext(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30, r26, r10, r31); }
+  hint 0x4a74 { assert r31 == sl_m2e0 + r26; assert r29 <= r22; assert 0x120 <= r29; StageBound(Load(kp0, RealAddr(r1_0 - 0x194), 4), r26, r22, r29, r22 - r29); }
+  hint 0x4bb4 { assert r29 <= r22; assert 0x310 <= r29; StageBound(Load(kp0, RealAddr(r1_0 - 0x194), 4), r26, r22, r29, r22 - r29); }
+  hint 0x4d60 { assert r28 <= r27; assert 0x30 <= r28; }
+  hint 0x4468 { assert r3 - sl_m2e0 <= Load(kp0, RealAddr(r1_0 - 0x194), 4); assert r4 <= Load(kp0, RealAddr(r1_0 - 0x194), 4) - (r3 - sl_m2e0); CViewBuf(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r3 - sl_m2e0, r4); }
+  hint 0x4494 { assert r3 - sl_m2e0 <= Load(kp0, RealAddr(r1_0 - 0x194), 4); assert 4 <= Load(kp0, RealAddr(r1_0 - 0x194), 4) - (r3 - sl_m2e0); CViewBuf(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r3 - sl_m2e0, 4); }
+  hint 0x44a4 { assert r3 - sl_m2e0 <= Load(kp0, RealAddr(r1_0 - 0x194), 4); assert r4 <= Load(kp0, RealAddr(r1_0 - 0x194), 4) - (r3 - sl_m2e0); CViewBuf(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r3 - sl_m2e0, r4); }
+  hint 0x4950 { CViewStore(h1, 0x4950, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31, 8, RealAddr(h1 + 0x200), 0x1cf8); }
+  hint 0x4958 { CViewStore(h1, 0x4958, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31 + 0x8, 8, RealAddr(h1 + 0x200), 0x1cf8); }
+  hint 0x4960 { CViewStore(h1, 0x4960, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31 + 0x10, 8, RealAddr(h1 + 0x200), 0x1cf8); }
+  hint 0x4964 { CViewStore(h1, 0x4964, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31 + 0x18, 8, RealAddr(h1 + 0x200), 0x1cf8); }
+  hint 0x496c { CViewStore(h1, 0x496c, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30 + 0x23, 1, RealAddr(h1 + 0x200), 0x1cf8); }
+  hint 0x49c4 { CViewStore(h1, 0x49c4, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r31, 4, RealAddr(h1 + 0x200), 0x1cf8); }
+  hint 0x4f24 { assert r3 - sl_m2e0 <= Load(kp0, RealAddr(r1_0 - 0x194), 4); assert r5 <= Load(kp0, RealAddr(r1_0 - 0x194), 4) - (r3 - sl_m2e0); CViewBuf(h1, own, sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r3 - sl_m2e0, r5); }
+
+# cut points (doc/pcvr-design.md §20): the code from each is a method of its own. What crosses: the
+# frame (r1), LPCR as RmiSet left it, the view and its size N, and the cursor: the next stage's
+# offset and the bytes left after it (their sum is N), and the registers the stage uses. One fact
+# per line: the call checks each as a goal of its own (§20).
+# the head split after the view is built (its address in the slot at r1 + 0x70): the head alone
+# took more than 56 GB at 12 cores (OOM-killed at 8831 of 10526 goals, none failing; §20); r27 is
+# N, as the hint at 0x434c gives it, and at least the outer header's 0x80 (0x4358)
+cut 0x441c
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+  invariant r27 == Load(kp0, RealAddr(r1_0 - 0x194), 4)
+  invariant 0x80 <= r27
+cut 0x4554   # stage 1: its magic (0x302) checked; header at r30 = V + r9, r8 bytes left
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+  invariant r30 == sl_m2e0 + r9
+  invariant r9 <= Load(kp0, RealAddr(r1_0 - 0x194), 4)
+  invariant r8 == Load(kp0, RealAddr(r1_0 - 0x194), 4) - r9
+  invariant 0x3e0 <= r8
+cut 0x4718   # stage 1's MAC checked: its body [r31, + r25) at r30 + 0x20; the next stage at r26
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+  invariant r31 == r30 + 0x20
+  invariant r31 - sl_m2e0 <= Load(kp0, RealAddr(r1_0 - 0x194), 4)
+  invariant r25 <= Load(kp0, RealAddr(r1_0 - 0x194), 4) - (r31 - sl_m2e0)
+  invariant r26 == r31 - sl_m2e0 + r25
+  invariant r26 <= Load(kp0, RealAddr(r1_0 - 0x194), 4)
+  invariant r22 == Load(kp0, RealAddr(r1_0 - 0x194), 4) - r26
+cut 0x48f8   # stage 1 or 2's MAC checked (shared): as at 0x4718, the stage at least 0x3e0 bytes
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+  invariant r31 == r30 + 0x20
+  invariant r31 - sl_m2e0 <= Load(kp0, RealAddr(r1_0 - 0x194), 4)
+  invariant r25 <= Load(kp0, RealAddr(r1_0 - 0x194), 4) - (r31 - sl_m2e0)
+  invariant r26 == r31 - sl_m2e0 + r25
+  invariant r26 <= Load(kp0, RealAddr(r1_0 - 0x194), 4)
+  invariant r22 == Load(kp0, RealAddr(r1_0 - 0x194), 4) - r26
+  invariant 0x3c0 <= r25
+cut 0x4a10   # stage 2 done: the next stage at r26, r22 >= 0x10 bytes left
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+  invariant r22 == Load(kp0, RealAddr(r1_0 - 0x194), 4) - r26
+  invariant r26 <= Load(kp0, RealAddr(r1_0 - 0x194), 4)
+  invariant 0x10 <= r22
+# the joins in stages 1 and 2 (the HMAC's key, by a flag): StageNext's facts over the registers
+# there (the stage at r30, of length r31; the next at r26, r22 bytes left), so that each path
+# checks them before it joins; as the one opaque atom StageFacts, matched at the call (§20)
+cut 0x4634
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+  invariant StageFacts(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30, r31, r26, r22)
+cut 0x4800
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+  invariant StageFacts(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4), r30, r31, r26, r22)
+cut 0x4b34   # stage 3 done or skipped (a join): the next stage at r26, r22 bytes left
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+  invariant r22 == Load(kp0, RealAddr(r1_0 - 0x194), 4) - r26
+  invariant r26 <= Load(kp0, RealAddr(r1_0 - 0x194), 4)
+# the error stubs (r31 := the error code, then 0x4f18), each reached from several checks: a cut
+# each, so that no goal lies after their join (§20)
+cut 0x4548
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+cut 0x470c
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+cut 0x48d0
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+cut 0x48dc
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+cut 0x4a04
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+cut 0x4b84
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+cut 0x4eec
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+cut 0x4ef8
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+cut 0x4f04
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+cut 0x4f10
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+cut 0x4b90   # stage 4: its magic (0x344) checked; header at r30 = V + r26, r22 bytes left
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+  invariant r30 == sl_m2e0 + r26
+  invariant r22 == Load(kp0, RealAddr(r1_0 - 0x194), 4) - r26
+  invariant r26 <= Load(kp0, RealAddr(r1_0 - 0x194), 4)
+  invariant 0x10 <= r22
+cut 0x4d3c   # stage 5: its magic (0x345) checked; header at r29 = V + r28, r27 bytes left
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+  invariant r29 == sl_m2e0 + r28
+  invariant r27 == Load(kp0, RealAddr(r1_0 - 0x194), 4) - r28
+  invariant r28 <= Load(kp0, RealAddr(r1_0 - 0x194), 4)
+  invariant 0x10 <= r27
+
+cut 0x4f18   # the error exit (shared): the view zeroed and copied back, the error code in r31
+  invariant r1 == r1_0 - 0x350 && (LPCR ^ LPCR_0) & !0x2 == 0
+  invariant CView(sl_m2e0, Load(kp0, RealAddr(r1_0 - 0x194), 4)) && Load(kp0, RealAddr(r1_0 - 0x194), 4) <= 0x80_0000
+
+# the loops: a 16-byte key from the globals into the frame; the zero tests of a stage's MAC (0x20
+# bytes) and key area (0x100 bytes); 16 bytes of stage 1 or 2 into the frame; the HMAC over the
+# caller's extra data in 16-byte steps (its call keeps r1: the only fact the loop changes)
+loop 0x45cc
+  invariant 1 <= CTR && CTR <= 0x10 && r7 == r1 + 0x270 - CTR && r8 == 0x2_0001_6400 - CTR
+loop 0x46e4
+  invariant 1 <= r11 && r11 <= 0x20 && r10 == r31 + 0x20 - r11
+loop 0x48a4
+  invariant 1 <= r11 && r11 <= 0x100 && r10 == r30 + 0x140 - r11
+loop 0x4904
+  invariant 1 <= r11 && r11 <= 0x20 && r10 == r31 + 0x20 - r11
+loop 0x493c
+  invariant 1 <= CTR && CTR <= 0x10 && r11 == r30 + 0x388 - CTR && r10 == r1 + 0x280 - CTR
+loop 0x4e10
+  invariant r1 == r1_0 - 0x350

@@ -285,7 +285,7 @@ checksum fails on refill and the CPU locks up. Verified by reading (2026-12-03).
 genuine bootloader chain (the kernel has them). Loads only, so the store proofs cannot see it; no
 write, so a denial of service, not a compromise. Intended: r6 = 0x20 (no loop) or 0x30 (one block).
 
-## D19 (low, impact open): 0x36 sets the base-version word EA 0x10 from an unauthenticated header
+## D19 (assumed high): 0x36 sets the base-version word EA 0x10 from an unauthenticated header
 0x36's success path stores the halfwords at +0x2 and +0x4 of the kernel's 0x80-byte outer header
 (copied at `0x4344`, read at `0x4ed0`/`0x4ed4`) to EA 0x10 (`0x4ee4`), and a random word with the
 update sequence byte to EA 0x14 (`0x4edc`), both without a lock. No check covers the outer header:
@@ -296,6 +296,12 @@ with EA 0x2) and by 0x41 (`0x5c8c`: a system update is accepted only if its +0x1
 `0x5ca4`: its bit 0x8000 compared). So a kernel holding a genuine bootloader chain sets EA 0x10 to
 any value and thereby chooses which updates 0x41 accepts. What 0x41's check protects is not yet
 established. Verified by reading (2026-12-03).
+
+Severity assumed (2026-12-05, user decision): EA 0x10's intended meaning is not known. Taken at
+its worst, it is a version floor that should come only from authenticated data, so that the
+kernel chooses which system updates 0x41 accepts (a rollback to an older, accepted update among
+them). If EA 0x10 is meant to be kernel-settable, D19 is only the lockless writes of D5's kind.
+Open: what 0x41's comparison is for, and whether anything else authenticates the update.
 
 ## D20 (low): 0x3b checks the key's length, then RSA reads it again: a kernel-buffer overrun
 0x3b (HvxKeysRsaPrvCrypt, `0x51b8`) checks r5 == r7 == 8 key[0] (`0x52bc`-`0x52d4`), the input
@@ -372,3 +378,8 @@ proofs (2026-12-03, `specs/imgkey.pcvs`; footprint census of `0x23330` and `0x20
 - JP and JH stay invariants; D2 and D4 are their known violations.
 - No assumption about image placement is added to exclude D4.
 - D5 (unlocked security-setting writes) is a bug unless shown otherwise (2026-11-30).
+- Hashed views (crypted views) intentionally mapped into the kernel are untrusted input for the HV:
+  writes to them are free, what is read from them is trusted only once checked. A way for the
+  kernel to make arbitrary pages trusted is a major fault (2026-12-05).
+- D19: EA 0x10's meaning is uncertain; assume the worst case (an authenticated version floor) and
+  record the assumption (2026-12-05).

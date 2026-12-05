@@ -36,3 +36,5 @@ H63 0x40002de38 FINDINGS D21: memset of D1's header (S1) after a failed load, no
 H63 0x40002de40 FINDINGS D21: S + 0x18 := 0xffffffff after a failed load, no lock
 H65 0x40002e0d4 FINDINGS D21: seals S0's length of the kernel's view, never compared with its size
 H65 0x40002e080 FINDINGS D21: copies S0's length into the view; that length is unbounded in the model
+H36_c4d3c 0x4edc FINDINGS D19: a random word and the update sequence byte to EA 0x14, with no lock
+H36_c4d3c 0x4ee4 FINDINGS D19: EA 0x10 from the kernel's unauthenticated outer header, with no lock

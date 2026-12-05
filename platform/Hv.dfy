@@ -728,6 +728,71 @@ lemma CViewBuf(h1: bv64, own: bv16, d: bv64, n: bv64, k: bv64, m: bv64)
   requires CView(d, n) && k <= n && m <= n - k
   ensures BufOK(h1, own, d + k, m)
 { reveal RangeFree(); }
+// a 4-byte load's upper word is 0 (in a large method Z3 does not unfold Load to see it: 0x36)
+lemma Load4Low(m: Mem, a: bv64) ensures Load(m, a, 4) & 0xffff_ffff == Load(m, a, 4) {}
+// a sub-range [k, k + m) of a stage [a, a + l) of a crypted view (0x36's bootloader stages): the
+// bounds as the stage's checks give them, the no-wrap reasoning done here once
+lemma CViewIn(h1: bv64, own: bv16, d: bv64, n: bv64, a: bv64, l: bv64, k: bv64, m: bv64)
+  requires CView(d, n) && n <= 0x80_0000 && a <= n && l <= n - a && k <= l && m <= l - k
+  ensures BufOK(h1, own, d + a + k, m)
+{
+  StageBound(n, a, l, k, m);
+  CViewBuf(h1, own, d, n, a + k, m);
+}
+lemma StageBound(n: bv64, a: bv64, l: bv64, k: bv64, m: bv64)
+  requires n <= 0x80_0000 && a <= n && l <= n - a && k <= l && m <= l - k
+  ensures a + k <= n && m <= n - (a + k)
+{
+  assert a + k <= n;
+}
+// the facts StageNext gives about the next stage, one opaque atom: a cut's invariant spelled as this
+// atom is checked at the call by matching, where its six bit-vector facts each took up to 400M in
+// 0x36's large pieces, after the lemma, by search (doc/pcvr-design.md §20); revealed where used
+opaque predicate StageFacts(V: bv64, N: bv64, p: bv64, len: bv64, next: bv64, left: bv64) {
+  (p + 0x20) - V <= N && len - 0x20 <= N - ((p + 0x20) - V) && next == (p + 0x20) - V + (len - 0x20)
+  && next <= N && left == N - next && 0x3c0 <= len - 0x20
+}
+// StageFacts' six facts, where a cut's method needs them (a reveal in a hint is scoped to the hint)
+lemma UnpackStage(V: bv64, N: bv64, p: bv64, len: bv64, next: bv64, left: bv64)
+  requires StageFacts(V, N, p, len, next, left)
+  ensures (p + 0x20) - V <= N && len - 0x20 <= N - ((p + 0x20) - V)
+  ensures next == (p + 0x20) - V + (len - 0x20) && next <= N && left == N - next
+  ensures 0x3c0 <= len - 0x20
+{
+  reveal StageFacts();
+}
+// a stage's successor (0x36): from the stage at a (p = V + a) of length len, its checks 0x3e0 <= len
+// <= l with l the bytes left, the next cursor values as the code computes them (len + a, l - len)
+lemma {:isolate_assertions} StageNext(V: bv64, N: bv64, p: bv64, a: bv64, l: bv64, len: bv64)
+  requires N <= 0x80_0000 && a <= N && l == N - a && 0x3e0 <= len && len <= l && p == V + a
+  ensures StageFacts(V, N, p, len, len + a, l - len)
+{
+  var c := (p + 0x20) - V;
+  assert c == a + 0x20;
+  assert a + 0x20 <= N;
+  assert len - 0x20 <= N - (a + 0x20);
+  assert len + a == (a + 0x20) + (len - 0x20);
+  assert len + a <= N;
+  assert l - len == N - (len + a);
+  reveal StageFacts();
+}
+// a bound carried to an equal term: Z3 rewrites `x == y` between sums (it cancels them), so `a <= x`
+// does not follow from `a <= y` without bit-blasting; as a lemma's conclusion it is the goal's atom
+// (0x36: 100M and more for each stage's bytes-left fact, doc/pcvr-design.md §20)
+lemma LeEq(a: bv64, x: bv64, y: bv64) requires a <= y && x == y ensures a <= x {}
+// a plain store into a crypted view (0x36 zeroes and patches the bootloaders in place): a view's
+// bytes are real addresses 0x300_xxxx_xxxx (FreeStore), none Stable, Boot or on the stack
+lemma CViewStore(h1: bv64, pc: bv64, own: bv16, d: bv64, n: bv64, ea: bv64, sz: bv64, lo: bv64, len: bv64)
+  requires ValidH1(h1) && CView(d, n) && ea - d < n && sz <= n - (ea - d) && 1 <= sz <= 8
+  ensures StoreOK(h1, pc, own, lo, len, RealAddr(ea), sz)
+{
+  reveal StoreOK();
+  assert RealAddr(ea) == ea & 0x3ff_ffff_ffff && RealAddr(ea) >> 40 == 3;
+  assert (RealAddr(ea) & 0xff_ffff_ffff) + sz <= 0x100_0000_0000;
+  forall b: bv64 | b - RealAddr(ea) < sz ensures StoreT(h1, pc, own, b) && InHole(h1, lo, len, b) {
+    assert b >> 40 == 3;
+  }
+}
 
 // a sub-range of a range an assumed routine may write
 lemma BufSub(h1: bv64, own: bv16, d: bv64, n: bv64, k: bv64, m: bv64)

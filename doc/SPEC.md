@@ -108,12 +108,22 @@ Goals, for every reachable state and every thread:
     released inside), and in the 0x70 bytes below r1 (read 2026-12-03, the crypto footprint
     census); buf in the caller's frame. Called by 0x1f (its random ID). As `RngF`, the same
     routine for a `BufOK` buffer: the blob seals `0x36a8` and `0x6828` (their 8-byte nonce);
+    as `Rc4H`, with its two footprints apart, [buf, buf + n) and the 0x70 bytes below r1 (not
+    the caller's frame between them): 0x36 at `0x43a8`, which keeps a word there;
   - HMAC-SHA-1 (far `0x23060`) through `0xb458` (`HmacSha`): stores only min(len, 0x14) bytes
     of the MAC to out (out and len are its stack arguments at r1 + 0x50, r1 + 0x5c, `stackargs`)
     and the 0x4c0 bytes below r1 (read 2026-12-03); out of free memory below 2^40. Called by 0x3c.
     As `HmacShaF` (and `HmacShaG`), the same routine with out `BufOK` or in the caller's frame
     window [r1 + 0x60, r1 + 0x90) (`0x6828`, its frame 0xa0: [r1 + 0x60, r1 + 0x70)), a second
-    hole: the blob seals and opens `0x36a8`, `0x3760`, `0x6828`, `0x6760`;
+    hole: the blob seals and opens `0x36a8`, `0x3760`, `0x6828`, `0x6760`. As `HmacShaH`, out
+    `BufOK` or in 0x36's frame window [r1 + 0x230, r1 + 0x250) (its two 16-byte digests);
+  - for 0x36 (`specs/bootldr.pcvs`; each read 2026-12-03, leaves without stack): the RC4 key
+    schedule (far `0x23170`) through `0xb4b8` (`Rc4Init`): stores only the 0x102-byte state at r3,
+    in the caller's frame; RC4 with that state (far `0x23218`) through `0xb4b0` (`Rc4Run`): the
+    state and [r4, r4 + r5) in place (r5 <= 0x80_0000, `BufOK`); the 16-byte running sum (far
+    `0x232f0`) through `0xb4c8` (`Sum16`): stores only [r3, r3 + 0x10), in the caller's frame;
+    the keyed byte transform (far `0x23450`) through `0xb4f8` (`Obf`): stores only [r3, r3 +
+    low32(r4)) in place, `BufOK`;
   - RC4 under a key (far `0x23108`) through `0xb4a8` (`Rc4Crypt`): stores only in [buf, buf + n)
     (n <= 0x1_0000, buf `BufOK`) and its frame, the 0x170 bytes below r1 (the 0x102-byte state at
     its r1 + 0x50, set by the leaf `0x23170`, used by the leaf `0x23218`; read 2026-12-03); the key
@@ -549,6 +559,16 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   `specs/keys.pcvs`): 0x33 (`0x7db0`, generate a random key: the RNG call `0x7e74` over the slot).
   Its callee `0x73c0` (`KeyScan`: the key ids' slots scanned, then `Flags`) and `0x7310`
   (`KeyFlags`: `Flags` by tail calls) verify.
+- FAILS, only at its two lockless stores to EA 0x14 and EA 0x10, the latter from the kernel's
+  unauthenticated outer header (FINDINGS D19; `specs/bootldr.pcvs`): 0x36 (`0x42d8`, save the
+  bootloader chain: the kernel's 0x80-byte outer header into its frame, the buffer's crypted view
+  (`KPage`), then five stages checked in the view, each a 16-byte header with its magic and
+  length, HMAC-SHA-1 under the HV key, RC4-decrypted in place and its MAC checked; the view
+  zeroed on failure and copied back). It verifies as 22 Dafny methods split at cut points
+  (doc/pcvr-design.md §20): the head and its stage-0 half, each stage, the joins in stages 1 to 3,
+  the shared tail `0x48f8`, the ten error stubs and the error exit `0x4f18`. Its loop at
+  `0x4e10` reads far past the frame for r6 = 0x10 (FINDINGS D18): loads only, which no
+  obligation covers.
 - VERIFIED: 0x50 (`0x63c0`, save the vault: it writes only the kernel's buffer, through its crypted
   view, and its own stack; what it reveals is FINDINGS D14, outside G3/G4), and the routines of the
   blobs (`specs/kbuf.pcvs`): the kernel buffer's crypted view `0x3280` (`KPage`: RNG, then

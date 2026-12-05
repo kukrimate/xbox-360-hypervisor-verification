@@ -175,6 +175,14 @@ struct W<'a> {
     at_header: bool,
     /// `keep` cells (doc/pcvr-design.md §15)
     keeps: Vec<KeepE>,
+    /// the block whose code is being rendered as a method (0: the routine's; else a cut's)
+    root: usize,
+    /// cut points (§20): block -> (its method, its parameters, the facts its precondition adds)
+    cuts: BTreeMap<usize, (String, Vec<SV>, Vec<String>)>,
+    /// the method's own parameters, as a call passes them on ("h1, ret, X_0, ..., own_0, mem_0")
+    base_args: String,
+    /// the method's outputs ("X, ..., own, mem"), which a cut's call assigns
+    outs_d: String,
     out: Vec<String>,
 }
 
@@ -459,10 +467,12 @@ impl W<'_> {
     fn code(&mut self, c: &Code, ind: usize) {
         match c {
             Code::Seq(v) => v.iter().for_each(|x| self.code(x, ind)),
+            Code::Block(b) if *b != self.root && self.cuts.contains_key(b) => {}
             Code::Block(b) => {
                 let pc = self.f.ea.get(b).copied().unwrap_or(0);
                 let stmts = self.f.blocks[*b].stmts.clone();
-                self.at_header = self.invs.contains_key(b);
+                // a cut's invariants: in its method's precondition (§20), not checked again
+                self.at_header = self.invs.contains_key(b) || (*b == self.root && *b != 0);
                 for kp in self.keeps.iter_mut() {
                     kp.active = kp.dom.contains(b) && kp.blk != *b && !kp.after.contains(b);
                 }
@@ -546,6 +556,22 @@ impl W<'_> {
                 self.line(ind, format!("continue l{b};"))
             }
             Code::Break(b) => self.line(ind, format!("break b{b};")),
+            Code::Ret(b) if *b != self.root && self.cuts.contains_key(b) => {
+                // a cut point (§20): the code from it is a method of its own, its result ours
+                let (m, ps, facts) = self.cuts[b].clone();
+                let mut args: Vec<String> = ps.iter().map(|x| self.r.e(&E::Var(x.clone()))).collect();
+                args.extend((0..self.keeps.len()).map(|i| format!("kp{i}")));
+                // each fact a verification condition of its own (a call's preconditions are one
+                // batch, which was heavy-tailed: §20); the call then has them all
+                for x in &facts {
+                    self.line(ind, "assert {:split_here} true;".into());
+                    self.line(ind, format!("assert {x};  // the cut's precondition"));
+                }
+                self.line(ind, "assert {:split_here} true;".into());
+                let l = format!("{} := {m}({}{});", self.outs_d, self.base_args, args.iter().map(|a| format!(", {a}")).collect::<String>());
+                self.line(ind, l);
+                self.line(ind, "return;".into());
+            }
             Code::Ret(b) if matches!(self.f.blocks[*b].term, T::Stop) => {
                 // the panic: out of scope (SPEC §1); the path never returns, so it owes nothing
                 self.line(ind, "while true decreases * {}  // stops: the panic (SPEC §1)".into());
@@ -575,6 +601,76 @@ impl W<'_> {
             }
         }
     }
+}
+
+/// a statement's SSA operands (`us`) and the values it defines (`ds`)
+fn st_vars(s: &S<SV>, us: &mut Vec<SV>, ds: &mut Vec<SV>) {
+    match s {
+        S::Set(x, v) => {
+            bb::reads(v, us);
+            ds.push(x.clone());
+        }
+        S::Assert(v, _) | S::In(v, ..) | S::NonZero(v, _) => bb::reads(v, us),
+        S::Load { dst, ea, mem, .. } => {
+            bb::reads(ea, us);
+            us.push(mem.clone());
+            ds.push(dst.clone());
+        }
+        S::Store { ea, v, own, mem, out, .. } => {
+            bb::reads(ea, us);
+            bb::reads(v, us);
+            us.extend([own.clone(), mem.clone()]);
+            ds.push(out.clone());
+        }
+        S::Zero { ea, own, mem, out, .. } => {
+            bb::reads(ea, us);
+            us.extend([own.clone(), mem.clone()]);
+            ds.push(out.clone());
+        }
+        S::FrameGuard { own, .. } => us.push(own.clone()),
+        S::Call { ret, params, outs, .. } => {
+            us.push(ret.clone());
+            us.extend(params.iter().cloned());
+            ds.extend(outs.iter().cloned());
+        }
+        S::Env { own, mem, out } => {
+            us.extend([own.clone(), mem.clone()]);
+            ds.push(out.clone());
+        }
+        S::Hint(_, xs) | S::Inv(_, xs) => us.extend(xs.iter().map(|x| x.1.clone())),
+        _ => {}
+    }
+}
+
+/// the values an expression names, through the inlined ones
+fn evars(e: &E<SV>, inl: &BTreeMap<SV, E<SV>>, out: &mut BTreeSet<SV>) {
+    let mut v = vec![];
+    bb::reads(e, &mut v);
+    for x in v {
+        match inl.get(&x) {
+            Some(d) => evars(d, inl, out),
+            None => {
+                out.insert(x);
+            }
+        }
+    }
+}
+
+/// an entry value: a parameter of every method of the routine
+fn is_entry(x: &SV) -> bool {
+    matches!(x.0, V::Entry(_)) || (x.1 == 0 && matches!(x.0, V::Reg(_) | V::Own | V::Mem))
+}
+
+/// the code of one method of a routine (§20): the blocks reachable from `root` without entering
+/// another cut (`inner`), the cuts it calls (`leaves`), what it defines, what it inlines, its
+/// parameters (values defined before `root`) and its precondition's facts
+struct Region {
+    inner: BTreeSet<usize>,
+    leaves: BTreeSet<usize>,
+    defs: BTreeSet<SV>,
+    inl: BTreeMap<SV, E<SV>>,
+    params: Vec<SV>,
+    facts: Vec<String>,
 }
 
 /// uses of each SSA value: (inside expressions, as a plain variable operand)
@@ -638,6 +734,11 @@ pub struct Stats {
     pub stages: (Func<V>, Func<SV>, Func<SV>),
     /// the width mask of each register (the optimizer's `vbits`)
     pub widths: BTreeMap<String, u64>,
+    /// with cut points (§20): the definitions the methods share (file `{n}_P`), then each cut's
+    /// method (file `{n}_c{addr}`), with the cuts it calls; the routine's text is then its method
+    pub parts: Vec<(String, String, Vec<String>)>,
+    /// the cuts the routine's own method calls (their files, which its file includes)
+    pub head_cuts: Vec<String>,
 }
 
 pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &BTreeMap<String, Contract>, _o: &Opts) -> Res<(String, Contract, Stats)> {
@@ -790,7 +891,8 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         let k = &contracts[c];
         (k.params.clone(), k.outs.clone())
     };
-    let info = Info { entry: cfg.entry, outs: written.clone(), slots: slots.to_vec(), callee_io: &io, hints: &r.hints, loops, names: &names };
+    let cuts_ea: BTreeSet<u64> = r.cuts.iter().map(|&a| ea_of(a)).collect();
+    let info = Info { entry: cfg.entry, outs: written.clone(), slots: slots.to_vec(), callee_io: &io, hints: &r.hints, loops, cuts: cuts_ea.clone(), names: &names };
     let mut flat = bb::flatten(cfg, &info)?;
     bb::slot_liveness(&mut flat);
     let flat = ssa::rpo_renumber(&flat);
@@ -853,9 +955,10 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
                 .iter()
                 .position(|b| b.stmts.iter().any(|st| matches!(st, S::Comment(c) if c.starts_with(&tag))))
                 .ok_or(format!("{n}: keep: no instruction at 0x{to:x}"))?;
+            // the blocks after TO, up to a new capture (a keep in a loop: captured again each turn)
             let mut work = fo.blocks[tb].term.succs();
             while let Some(b) = work.pop() {
-                if after.insert(b) {
+                if b != blk && after.insert(b) {
                     work.extend(fo.blocks[b].term.succs());
                 }
             }
@@ -933,6 +1036,193 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     if r.keepst {
         posts.push("TKeep(own_0, mem_0, mem)".into());
     }
+    // cut points (§20): the regions, from the last cut to the routine's entry (a region calls only
+    // later cuts, whose parameters it must have)
+    let mut cut_blocks: Vec<usize> = vec![];
+    for &a in &r.cuts {
+        let b = fo.ea.iter().find(|(_, &e)| e == ea_of(a)).map(|(&b, _)| b).ok_or(format!("{n}: cut 0x{a:x}: no block starts there"))?;
+        if preds[b].iter().any(|&p| p >= b) {
+            return Err(format!("{n}: cut 0x{a:x}: a loop header (use `loop`)"));
+        }
+        cut_blocks.push(b);
+    }
+    cut_blocks.sort();
+    let cutset: BTreeSet<usize> = cut_blocks.iter().copied().collect();
+    let mut defblk: BTreeMap<SV, usize> = BTreeMap::new();
+    let mut setdef: BTreeMap<SV, E<SV>> = BTreeMap::new();
+    for (bi, b) in fo.blocks.iter().enumerate() {
+        for p in &b.phis {
+            defblk.insert(p.0.clone(), bi);
+        }
+        for st in &b.stmts {
+            let (mut us, mut ds) = (vec![], vec![]);
+            st_vars(st, &mut us, &mut ds);
+            for d in ds {
+                defblk.insert(d, bi);
+            }
+            if let S::Set(x, e) = st {
+                setdef.insert(x.clone(), e.clone());
+            }
+        }
+    }
+    // a cut's parameters are named in its caller (the call's arguments, the facts asserted before
+    // it): never inlined, to a fixpoint (inlining less only changes which values are named)
+    let mut regions: BTreeMap<usize, Region>;
+    loop {
+    regions = BTreeMap::new();
+    let rf = R { inl: &inl };
+    for &root in std::iter::once(&0).chain(cut_blocks.iter()).collect::<Vec<_>>().iter().rev() {
+        let root = *root;
+        let (mut inner, mut leaves) = (BTreeSet::new(), BTreeSet::new());
+        let mut work = vec![root];
+        while let Some(b) = work.pop() {
+            if b != root && cutset.contains(&b) {
+                leaves.insert(b);
+            } else if inner.insert(b) {
+                work.extend(fo.blocks[b].term.succs());
+            }
+        }
+        if let Some(b) = inner.iter().chain(leaves.iter()).find(|&&b| b < root) {
+            return Err(format!("{n}: the cut at block {root} reaches block {b} before it: a cut inside a loop"));
+        }
+        let mut defs: BTreeSet<SV> = BTreeSet::new();
+        let mut raw: Vec<SV> = vec![];
+        for &b in &inner {
+            let blk = &fo.blocks[b];
+            if b != root {
+                defs.extend(blk.phis.iter().map(|p| p.0.clone()));
+            }
+            for st in &blk.stmts {
+                if b == root && root != 0 && matches!(st, S::Inv(..)) {
+                    continue;
+                }
+                let mut ds = vec![];
+                st_vars(st, &mut raw, &mut ds);
+                defs.extend(ds);
+            }
+            match &blk.term {
+                T::If(c, ..) => bb::reads(c, &mut raw),
+                T::Ret(xs) => raw.extend(xs.iter().map(|x| x.1.clone())),
+                _ => {}
+            }
+            for t in blk.term.succs() {
+                for (j, &p) in preds[t].iter().enumerate() {
+                    if p == b {
+                        raw.extend(fo.blocks[t].phis.iter().map(|ph| ph.1[j].clone()));
+                    }
+                }
+            }
+        }
+        for l in &leaves {
+            defs.extend(fo.blocks[*l].phis.iter().map(|p| p.0.clone()));
+            raw.extend(regions[l].params.iter().cloned());
+        }
+        let rinl: BTreeMap<SV, E<SV>> = inl.iter().filter(|(x, _)| defblk.get(*x).is_some_and(|b| inner.contains(b))).map(|(x, e)| (x.clone(), e.clone())).collect();
+        let mut refd = BTreeSet::new();
+        for x in &raw {
+            evars(&E::Var(x.clone()), &rinl, &mut refd);
+        }
+        let mut params: BTreeSet<SV> = refd.into_iter().filter(|x| !defs.contains(x) && !is_entry(x)).collect();
+        let mut facts = vec![];
+        if root == 0 && !params.is_empty() {
+            return Err(format!("{n}: values used but defined nowhere: {:?}", params.iter().map(name).collect::<Vec<_>>()));
+        }
+        if root != 0 {
+            // 5: the spec's invariants at the cut (and `own == own_0`, or its ghost)
+            let mut cur: BTreeMap<String, SV> = BTreeMap::new();
+            for st in &fo.blocks[root].stmts {
+                if let S::Inv(ts, xs) = st {
+                    facts.extend(ts.iter().map(|t| format!("({})", spec_text(t, xs))));
+                    params.extend(xs.iter().map(|x| x.1.clone()).filter(|x| !is_entry(x)));
+                    cur.extend(xs.iter().cloned());
+                }
+            }
+            // 2: what a loop header gets, about the state at the cut
+            let m = name(&cur["mem"]);
+            facts.push(if vmem { format!("MemPostV(mem_0, {m})") } else { format!("MemPost(h1, {hl}, {hn}, mem_0, {m})") });
+            if r.keepst {
+                facts.push(format!("TKeep(own_0, mem_0, {m})"));
+            }
+            for kp in keeps.iter().filter(|kp| kp.dom.contains(&root) && kp.blk != root && !kp.after.contains(&root)) {
+                facts.push(kp.inv(&m));
+            }
+            for rg in &written {
+                if let Some(x) = cur.get(rg) {
+                    if !saves.contains(rg.as_str()) && !is_entry(x) {
+                        facts.extend(frame(rg, &name(x), &format!("{rg}_0")));
+                    }
+                }
+            }
+            // 4: the checks passed on every path to the cut
+            let mut d = root;
+            while d != 0 {
+                let p = idom[d];
+                if let T::If(c, a, e) = &fo.blocks[p].term {
+                    let only = |s: usize| preds[s].len() == 1 && dominates(s, root);
+                    let f = if a == e {
+                        None
+                    } else if only(*a) {
+                        Some(rf.cond(c))
+                    } else if only(*e) {
+                        Some(format!("!({})", rf.cond(c)))
+                    } else {
+                        None
+                    };
+                    if let Some(f) = f {
+                        facts.push(f);
+                        let mut vs = BTreeSet::new();
+                        evars(c, &inl, &mut vs);
+                        params.extend(vs.into_iter().filter(|x| !is_entry(x)));
+                    }
+                }
+                d = p;
+            }
+            // 3: the parameters' definitions, when expressions over values before the cut
+            let mut work: Vec<SV> = params.iter().cloned().collect();
+            let mut seen = BTreeSet::new();
+            let mut defined: BTreeSet<SV> = BTreeSet::new();
+            while let Some(x) = work.pop() {
+                if !seen.insert(x.clone()) {
+                    continue;
+                }
+                let Some(e) = setdef.get(&x) else { continue };
+                if defblk.get(&x).is_none_or(|&b| b == root || !dominates(b, root)) {
+                    continue;
+                }
+                facts.push(format!("{} == {}", name(&x), rf.e(e)));
+                defined.insert(x.clone());
+                let mut vs = BTreeSet::new();
+                evars(e, &inl, &mut vs);
+                for v in vs.into_iter().filter(|x| !is_entry(x)) {
+                    params.insert(v.clone());
+                    work.push(v);
+                }
+            }
+            // masks: of every parameter narrower than 64 bits, spelled as the contracts' and the
+            // loops' (`& !Mask(n)`): `& !0xff` cost 648M where this cost 8M (§20). Not for one
+            // whose definition is carried (3): the mask follows from it, and the goal at the call
+            // was only cost (0x36: 300 s for `sl_m2e4 & !Mask(4) == 0`, its definition `x & 0xffffffff`)
+            for x in params.iter().filter(|x| !defined.contains(*x)) {
+                let nb = match &x.0 {
+                    V::Reg(rg) => sizes.get(rg).copied().unwrap_or(8),
+                    V::Slot(k) => slot_n[k],
+                    _ => 8,
+                };
+                if nb < 8 {
+                    facts.push(format!("{} & !Mask({nb}) == 0", name(x)));
+                }
+            }
+        }
+        regions.insert(root, Region { inner, leaves, defs, inl: rinl, params: params.into_iter().collect(), facts });
+    }
+    let named: Vec<SV> = regions.values().flat_map(|g| g.params.iter()).filter(|x| inl.contains_key(*x)).cloned().collect();
+    if named.is_empty() {
+        break;
+    }
+    for x in named {
+        inl.remove(&x);
+    }
+    }
     let r_ = R { inl: &inl };
     let mut w = W {
         posts: posts.clone(),
@@ -956,14 +1246,64 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         invs,
         at_header: false,
         keeps,
+        root: 0,
+        cuts: cut_blocks.iter().map(|&b| (b, (format!("{n}_c{:x}", fo.ea[&b] & 0xffff_ffff), regions[&b].params.clone(), regions[&b].facts.clone()))).collect(),
+        base_args: format!("h1, {}{}own_0, mem_0", if r.vector { "" } else { "ret, " }, f.iter().map(|x| format!("{x}_0, ")).collect::<String>()),
+        outs_d: written.iter().map(|x| format!("{x}, ")).collect::<String>() + "own, mem",
         out: vec![],
     };
     let succ = |b: usize| fo.blocks[b].term.succs();
     let is_if = |b: usize| matches!(fo.blocks[b].term, T::If(..));
-    let g = structure::G { succ: &succ, is_if: &is_if, preds: preds.clone(), idom };
-    let code = g.do_tree(0);
-    w.code(&code, 1);
-    let body = std::mem::take(&mut w.out);
+    // each method's code: the structure of its region, with the cuts it calls as leaves
+    let mut bodies: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for (&root, rg) in &regions {
+        let inr = |b: usize| rg.inner.contains(&b);
+        let rpreds: Vec<Vec<usize>> = (0..fo.blocks.len()).map(|b| if inr(b) || rg.leaves.contains(&b) { preds[b].iter().copied().filter(|&p| inr(p)).collect() } else { vec![] }).collect();
+        // dominators within the region (Cooper, Harvey, Kennedy, as ssa::idoms): blocks in order
+        let mut rid = vec![usize::MAX; fo.blocks.len()];
+        rid[root] = root;
+        let order: Vec<usize> = rg.inner.iter().chain(rg.leaves.iter()).copied().collect::<BTreeSet<_>>().into_iter().collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &b in order.iter().filter(|&&b| b != root) {
+                let mut new = usize::MAX;
+                for &p in &rpreds[b] {
+                    if rid[p] != usize::MAX {
+                        new = if new == usize::MAX {
+                            p
+                        } else {
+                            let (mut x, mut y) = (p, new);
+                            while x != y {
+                                while x > y {
+                                    x = rid[x];
+                                }
+                                while y > x {
+                                    y = rid[y];
+                                }
+                            }
+                            x
+                        };
+                    }
+                }
+                if rid[b] != new {
+                    rid[b] = new;
+                    changed = true;
+                }
+            }
+        }
+        rid[root] = usize::MAX;
+        let leaves = &rg.leaves;
+        let rsucc = |b: usize| if leaves.contains(&b) { vec![] } else { succ(b) };
+        let g = structure::G { succ: &rsucc, is_if: &is_if, preds: rpreds, idom: rid };
+        let code = g.do_tree(root);
+        w.root = root;
+        w.r = R { inl: &rg.inl };
+        w.code(&code, 1);
+        bodies.insert(root, std::mem::take(&mut w.out));
+    }
+    let _ = idom;
+    let body = bodies.remove(&0).unwrap();
     // the text
     let mut l: Vec<String> = vec![format!("// Generated by pcvr from {} -- do not edit.", r.file), String::new()];
     if lifted {
@@ -997,6 +1337,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     if r.isolate {
         h[0] = h[0].replacen("method ", "method {:isolate_assertions} ", 1);
     }
+    let pre_end = l.len();
     l.extend(h);
     l.push("{".into());
     for i in 0..r.keeps.len() {
@@ -1030,33 +1371,70 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
             }
         }
     }
-    let mut by_ty: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for x in &decl {
-        by_ty.entry(ty(&x.0)).or_default().push(name(x));
-    }
-    for (t, xs) in by_ty {
-        for chunk in xs.chunks(12) {
-            l.push(format!("  var {};", chunk.iter().map(|x| format!("{x}: {t}")).collect::<Vec<_>>().join(", ")));
+    // a method's declarations (the values its region defines and does not inline) and the facts
+    // every method starts with
+    let prelude = |rg: &Region| -> Vec<String> {
+        let mut l = vec![];
+        let mut by_ty: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for x in decl.iter().filter(|x| rg.defs.contains(x) && !rg.inl.contains_key(x)) {
+            by_ty.entry(ty(&x.0)).or_default().push(name(x));
         }
-    }
-    if vmem {
-        l.push("  KeptVRefl(mem_0);".into());
-    } else {
-        l.push(format!("  KeptRefl(h1, {hl}, {hn}, mem_0);"));
-    }
-    if r.implements.is_some() && !r.vector {
-        // the contract's header cannot name our instructions: ret is not one of them
-        l.push(format!("  assert !({});  // returns leave the routine", in_code("ret", &internal)));
-    }
-    if lifted {
-        let fx = format!("0x{frame_n:x}");
-        l.push(format!("  assert FrameOK(h1, r1_0, {fx});  // the frame: on our stack (A16)"));
-        if r.implements.is_some() {
-            l.push(format!("  assert FrameIn(r1_0, {fx}, {hl}, {hn});  // the frame lies in the contract's hole (A16)"));
+        for (t, xs) in by_ty {
+            for chunk in xs.chunks(12) {
+                l.push(format!("  var {};", chunk.iter().map(|x| format!("{x}: {t}")).collect::<Vec<_>>().join(", ")));
+            }
         }
-    }
+        if vmem {
+            l.push("  KeptVRefl(mem_0);".into());
+        } else {
+            l.push(format!("  KeptRefl(h1, {hl}, {hn}, mem_0);"));
+        }
+        if r.implements.is_some() && !r.vector {
+            // the contract's header cannot name our instructions: ret is not one of them
+            l.push(format!("  assert !({});  // returns leave the routine", in_code("ret", &internal)));
+        }
+        if lifted {
+            let fx = format!("0x{frame_n:x}");
+            l.push(format!("  assert FrameOK(h1, r1_0, {fx});  // the frame: on our stack (A16)"));
+            if r.implements.is_some() {
+                l.push(format!("  assert FrameIn(r1_0, {fx}, {hl}, {hn});  // the frame lies in the contract's hole (A16)"));
+            }
+        }
+        l
+    };
+    l.extend(prelude(&regions[&0]));
     l.extend(body);
     l.push("}".into());
+    // the cuts' methods (§20): the routine's header, with the values from before the cut as
+    // parameters and what crosses the cut as preconditions
+    let rev_line = l.iter().find(|x| x.starts_with("  hide *; reveal ")).cloned().unwrap_or_default();
+    let mut cut_files: Vec<(String, Vec<String>, Vec<String>)> = vec![];
+    for (&b, (m, ps, _)) in &w.cuts {
+        let rg = &regions[&b];
+        let mut l: Vec<String> = vec![l[0].clone(), String::new()];
+        l.push(format!("// the code from 0x{:x} (cut point, doc/pcvr-design.md §20)", fo.ea[&b] & 0xffff_ffff));
+        let mut rq = reqs.clone();
+        // the keeps' snapshots are the parameters kp{i}_in (kp{i} is assigned in the body)
+        let nk = r.keeps.len();
+        rq.extend(rg.facts.iter().map(|t| subst(t, |w| w.strip_prefix("kp").and_then(|i| i.parse::<usize>().ok()).filter(|&i| i < nk).map(|_| format!("{w}_in")))));
+        let mut h = header(m, false, r.vector, &f, &written, &sizes, own_internal, &rq, &posts);
+        let extra: String = ps.iter().map(|x| format!(", {}: {}", name(x), ty(&x.0))).chain((0..r.keeps.len()).map(|i| format!(", ghost kp{i}_in: Mem"))).collect();
+        let h0 = h[0].strip_suffix(')').unwrap().to_string();
+        h[0] = format!("{h0}{extra})");
+        if r.isolate {
+            h[0] = h[0].replacen("method ", "method {:isolate_assertions} ", 1);
+        }
+        l.extend(h);
+        l.push("{".into());
+        for i in 0..r.keeps.len() {
+            l.push(format!("  ghost var kp{i}: Mem := kp{i}_in;  // keep (doc/pcvr-design.md §15)"));
+        }
+        l.push(rev_line.clone());
+        l.extend(prelude(rg));
+        l.extend(bodies.remove(&b).unwrap());
+        l.push("}".into());
+        cut_files.push((m.clone(), l, rg.leaves.iter().map(|lb| w.cuts[lb].0.clone()).collect()));
+    }
     let mentions_mem = r.requires.iter().chain(r.ensures.iter()).chain(r.ghost.iter()).any(|e| mentions_mem(e, &r.tables));
     let contract = Contract {
         name: n.clone(),
@@ -1071,12 +1449,29 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         stack2: false,
     };
     let widths = sizes.iter().map(|(r, &s)| (r.clone(), ops::mask(s))).collect();
-    let stats = Stats { blocks: fo.blocks.len(), values: decl.len() + inl.len(), phis: fo.blocks.iter().map(|b| b.phis.len()).sum(), lint, stages, widths };
-    let mut text = l.join("\n") + "\n";
-    if text.contains("LzCount(") {
-        // hidden by `hide *` like every function: its definition is needed where it is used
-        text = text.replacen("hide *; reveal ", "hide *; reveal LzCount, Clz64, ClzStep, ", 1);
-    }
+    let stats = Stats { blocks: fo.blocks.len(), values: decl.len() + inl.len(), phis: fo.blocks.iter().map(|b| b.phis.len()).sum(), lint, stages, widths, parts: vec![], head_cuts: vec![] };
+    let lz = |t: String| {
+        if t.contains("LzCount(") {
+            // hidden by `hide *` like every function: its definition is needed where it is used
+            t.replacen("hide *; reveal ", "hide *; reveal LzCount, Clz64, ClzStep, ", 1)
+        } else {
+            t
+        }
+    };
+    let mut stats = stats;
+    let text = if cut_files.is_empty() {
+        lz(l.join("\n") + "\n")
+    } else {
+        let head_calls: Vec<String> = regions[&0].leaves.iter().map(|lb| w.cuts[lb].0.clone()).collect();
+        stats.parts.push((format!("{n}_P"), l[..pre_end].join("\n") + "\n", vec![]));
+        for (m, cl, calls) in cut_files {
+            stats.parts.push((m, lz(cl.join("\n") + "\n"), calls));
+        }
+        let mut head = vec![l[0].clone(), String::new()];
+        head.extend(l[pre_end..].iter().cloned());
+        stats.head_cuts = head_calls;
+        lz(head.join("\n") + "\n")
+    };
     Ok((text, contract, stats))
 }
 

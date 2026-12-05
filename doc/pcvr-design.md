@@ -983,6 +983,173 @@ five routines, reloads it at `0x2bdcc` and stores count + 1: it needs the count 
   `AesBlockD`. A general form (every routine without value-checked stores keeps the V cells it
   owns, computed over the call graph) waits for a second instance.
 
+### 19. Dafny's refreshed type inference, and the machine's resources (2026-12-04)
+H36 (0x36, 1 MB of Dafny, about 34000 untyped literals in one method) never reached Z3. Even
+`dafny resolve` alone ran for more than 15 minutes, against 5 s for H3d. Dafny 4's default type
+inference solves a method's constraints together, so its cost grows faster than the method's
+size. With `--type-system-refresh`, H36 resolves in 18 s.
+- The flag changes the front end only. The Boogie program printed (`--bprint`) for H71 (44566
+  lines), H3d (71259) and tests/Platform.dfy with `--verify-included-files` (44647) is
+  byte-identical with and without it. Every generated file of the corpus resolves under it.
+- run.sh passes the flag for every run. The alternative, giving every literal a type in the
+  emitter, would grow each file and change nothing the solver sees.
+- Resources: the machine has 128 GB and 32 cores. run.sh caps a lone run at 112 GB (MEM) and
+  each Z3 process at 8 GB (ZMEM). tests/corpus.py verifies JOBS = 4 routines at once, each with
+  CORES = 8 solvers and 112 / JOBS GB. The verdicts do not depend on the load: each goal is
+  capped by Z3's resource count, and the time limits are only a backstop.
+
+### 20. Cut points: one routine, several Dafny methods (design, 2026-12-04)
+**The problem, measured.** With §19, H36 still never reaches Z3. Its Dafny method becomes one
+Boogie procedure of 310788 lines, with about 50000 locals and 448 `if`s: every lemma call has its
+own argument temporaries, and every loop has a copy of each variable in scope. Boogie's work
+before the first goal grows as the cube of the procedure's size:
+- Prefixes of H36 (cut after 25% / 50% of the lines, then `assume false`) take 44.9 s / 359.8 s.
+  Doubling the size costs 8 times as long; 75% and 100% did not finish in 10 minutes.
+- Neither `isolate_assertions` (without it: also more than 20 minutes) nor the abstract domain
+  (`/infer:t`: no faster) is the cause.
+- Where the lines go: 120000 are lemma calls, 86000 of them `Env`, `KeptEnv` and `KeepEnv` (one
+  each per instruction). 69000 are asserts (about 1500 are a call's live-slot `Clear` facts),
+  59000 are local declarations.
+
+Shrinking the emission (merging the three per-instruction lemmas, one predicate for a call's
+live slots) might save a third. That brings the 48 minutes this step would take on the full
+routine down to about 14. A routine has to be verified in pieces.
+
+**Cut points.** A cut is a loop header without a back edge (Floyd's cut points). `cut ADDR` in a
+routine's spec makes the code from ADDR on a Dafny method of its own, `R_ADDR`. Code reachable
+from several pieces (0x36's error exit 0x4f18 and the epilogue) is emitted in each piece.
+- The routine's method runs to ADDR, calls `R_ADDR` with its live state, returns what it returns.
+- Parameters of `R_ADDR`: the entry values (`h1`, `r1_0`, `mem_0`, `SRR0_0`, ...) and every SSA
+  value the code from ADDR uses but does not define (registers, lifted slots, `mem`, `own`, the
+  `kp` snapshots), under their own names. The code from ADDR is emitted unchanged.
+- Its postcondition is the routine's, verbatim: the entry values are parameters, so no
+  transitivity lemma (of `MemPost`, `ExitOK`, `Kept`) is needed.
+- Its precondition is what crosses the cut. Unlike a Dafny loop, which keeps every fact about
+  the variables it does not assign, a method knows only its `requires`:
+  1. the routine's own preconditions, over the entry values;
+  2. what a loop header gets automatically (the code above, "loop invariants"): `MemPost` and
+     `TKeep` of `mem`, the active keeps' invariants, the register masks and frame facts;
+  3. each parameter's definition when it is an expression over other parameters (r1 = r1_0 -
+     0x350, an address formed from a slot);
+  4. the branch conditions of the `If`s that dominate ADDR (the checks already passed);
+  5. the spec's `invariant` lines under `cut ADDR`, as for `loop ADDR`: facts about the values
+     of calls and loads (`CView` of the view from `KPage`, offset + remaining = S, bounds on
+     the size).
+- Obligations: at the call, the precondition, one goal per conjunct (`isolate`): items 1, 3
+  and 4 are immediate, 2 is proved as at a loop's entry, 5 as a loop invariant's entry. In
+  `R_ADDR`, the usual goals of its code.
+- Soundness: `R_ADDR` is verified against its contract and the call against its precondition.
+  That is Dafny's ordinary modular rule; no new trusted piece.
+
+**For 0x36.** Cuts at the stage checks 0x4540 (magic 0x302), 0x47a4 (0x342), 0x4a48 (0x343),
+0x4b70 (0x344) and 0x4d28 (0x345) give six pieces of 15-20% of H36 each: about 45 s each before
+the first goal, by the prefix measurements. The other far handlers (image loader, DVD
+authentication) are probably as large, and get the same treatment.
+
+**The probe** (H3d cut at 0x5688, after its helper 0x5348 returns; known unknowns 1 and 2):
+- Without item 5 the cut's method failed 6 goals, all about r1. Its value there is a φ (the
+  helper's returns join): a φ has no definition to carry (item 3), so its facts are item 5, as at
+  a loop header. With `invariant r1 == r1_0 - 0x220` every goal of the cut's method verifies.
+- The call's preconditions are one batch even with `isolate_assertions` (37 of them, with 52
+  definite-assignment checks): 400M, out of resource. pcvr asserts each fact before the call, a
+  goal of its own, so the call's batch has only facts already proved. The facts name the cut's
+  parameters, so those are never inlined in any method (the inlining is recomputed to a
+  fixpoint without them).
+- A mask fact spelled `x & !0xff == 0` cost 648M; spelled as the contracts and the loops spell
+  it, `x & !Mask(1) == 0`, 8M: Z3 then has the very terms the paths' facts state.
+- Then H3d with the cut verifies: 113 goals, 38 s, the largest 64.6M. The call passes 30 values
+  at no visible cost (unknown 2).
+
+**For 0x36** (unknown 3): r1 is r1_0 - 0x350 from 0x42e0 on. The view KPage returns is kept only
+in its slot (r1 + 0x70, `sl_m2e0`): stage 2 reuses r21 (0x47ec) and 0x4a10 reloads it. The
+buffer's size is the header word at r1_0 - 0x194, which `keep` holds. RmiSet changes LPCR's bit 1.
+Each cut's invariants: `r1 == r1_0 - 0x350`, `(LPCR ^ LPCR_0) & !0x2 == 0` and
+`CView(sl_m2e0, Load(mem, RealAddr(r1_0 - 0x194), 4))`.
+
+**Built (2026-12-04).** Findings while wiring 0x36:
+- One file per method. A Dafny run puts every procedure of its file through Boogie's front end,
+  even with `--filter-symbol`: six H36 methods in one file took more than 20 GB per run and about
+  16 minutes before the first goal. pcvr now writes `NAME_P.dfy` (the routine's shared
+  definitions), `NAME.dfy` (the head) and `NAME_cADDR.dfy` (each cut's method, printed as
+  `NAME_cADDR: cut of NAME`; tests/corpus.py verifies each as a routine). Expected failures are
+  listed under the piece that has them.
+- 0x36 calls Rc4 at 0x43a8 on its own frame (the hole covers r1 - 0x70), which held the kept
+  size word at r1_0 - 0x194. The contract `Rc4H` (bootldr.pcvs) is Rc4's with the hole narrowed
+  to the buffer it is given, `[r3, r3 + r4)`, as SPEC A11 states Rc4 stores ("only in [buf,
+  buf + n)").
+- HmacShaH reads its two stack arguments in memory: the keeps for them start at the step after
+  each store, with `FrameLoadEnv` there, not at the store itself (KeepStore of the stored cell
+  is not a fact, the cell changes).
+- A `keep` inside a loop (0x36's HMAC over the caller's data, 0x4e10): its fact was carried
+  nowhere past the capture's own block, as every block reachable from TO counted as "after" it,
+  the loop's body too. The blocks after TO now end at a new capture. (Which keeps are active only
+  decides which lemmas are called; each call is checked, so the choice cannot be unsound.)
+- The cursor facts are spec invariants at each cut (item 5): a stage's offset and the bytes left
+  (their sum is the size word N), from which `CViewBuf` gives each far callee its sub-range of the
+  view. Two more cuts, at the shared tail of stages 1 and 2 (0x48f8) and at the error exit
+  (0x4f18), take the code the pieces had duplicated.
+- Measured on the head (one goal per fact, `--filter-position`): every bound for Obf's view range
+  cost at most 4M, but `Load(mem, size word) == r27` 175M and failed. A 4-byte Load's upper bits
+  are zero only by unfolding Load into its bytes; stated once right after the load, about the
+  keep's snapshot (`Load(kp0, ...) == r27`), it is a substitution everywhere after.
+- The cursor invariants are spelled as `CViewBuf` takes them (`k <= N`, `m <= N - k`), and each
+  hint asserts the two bounds before the call (a call's preconditions are one goal).
+- Masks (item 5) only for parameters without a carried definition: `sl & !Mask(4) == 0` timed out
+  at 300 s although its definition was `x & 0xffffffff`.
+- Goals after a join are the costly kind. 0x36's cursor facts at the cut after stage 3's join
+  (`0x4b34`) timed out (>286M) even when each path stated them syntactically; the LPCR
+  postcondition at the error exit, reached from many checks, ran out of resources at 400M
+  though the callee's postcondition is the same formula. A probe of one such goal: Z3's case
+  split 1 (random, run.sh's) and 3 (relevancy) time out, 0 takes 107M. Not a setting to change for
+  all routines, but a reason for more cuts: at a join whose tail carries facts (`0x4b34`) and at
+  the error stubs (`r31 := code; b 0x4f18`, ten of them), each path then checks the cut's facts
+  before it joins. The calls add a few hundred goals per piece (each fact a goal), cheap ones.
+- Facts are cheapest asserted where their registers take their last values: at a cut the same
+  terms then match. Across ring identities (`r31 - V` for `r26 + 0x20`) Z3 bit-blasts.
+- A cut's method checks each `requires` for well-formedness: 194 lines and several thousand
+  goals in a 0x4d3c-sized piece, each cheap (0.5 s).
+- Z3 does not unfold `Load` in a method this large: the head's `Load(kp0, N's address, 4) ==
+  r27` (r27 the 4-byte load's value, masked) failed until `Load4Low` (`platform/Hv.dfy`) gave
+  the 4-byte load's upper word as 0. N is spelled through the keep `kp0` (the memory at the
+  load), so that every cut's N is the same term whatever the stores in between.
+- The no-wrap of a sub-range of a stage (`CViewIn`, `StageBound`) and the step from one stage
+  to the next (`StageNext`) are lemmas in `platform/Hv.dfy`, proved once in a small context. At
+  each use the arguments are the registers, and `StageNext`'s conclusions are spelled as the
+  code computes the next values (`len - 0x20`, `len + a`, `l - len`, `p + 0x20`), so the cut's
+  facts follow by matching. Asserted in the method, the same facts timed out (240M, 260M).
+  Matching alone is not enough after a join: with the lemma in context the facts at the call
+  to `0x48f8` took 43M to 190M, after the join of the HMAC's key choice and a loop. Cuts at
+  those joins (`0x4634`, `0x4800`) carry the lemma's conclusions over the registers there.
+- Matching is up to Z3's simplifier. With r31 := r30 + 0x20, the cut's `r25 <= N - (r31 - V)`
+  ran out at 200M to 400M in pieces where every other fact took under 16M, though StageNext
+  gives `r25 <= N - ((r30 + 0x20) - V)`. A probe in steps: the two bytes-left terms are equal
+  at 0.3M, yet `a <= x` from `a <= y` and `x == y` ran out at 100M (Z3 cancels the equality
+  between sums, so it no longer joins the atoms, and bit-blasts). As a lemma's conclusion the
+  step is the goal's atom: `LeEq(a, x, y)` (`platform/Hv.dfy`), called where r31 is set
+  (`0x4680`, `0x484c`). In a probe, mind that a labelled `assert L: e` is hidden afterwards;
+  only `reveal L` brings it into the context.
+- Even an exact match was not cheap: at the call to the cut `0x4800` the fact `len - 0x20 <=
+  N - ((p + 0x20) - V)`, StageNext's own conclusion with the same arguments, cost 157M asserted
+  right after the lemma and 253M at the call (the Boogie terms identical, checked in a tiny
+  file, where it is instant). In a large method Z3 searches for bit-vector atoms rather than
+  matching them. So the cut's facts are one opaque atom, `StageFacts(V, N, p, len, next, left)`:
+  StageNext concludes it, the cuts `0x4634` and `0x4800` take it as their invariant, and the
+  check at the call is the match of one uninterpreted application (c4718's largest goal 253M to
+  57M). The cut's method unpacks it at its entry with `UnpackStage`, a lemma: a `reveal` in a
+  hint is scoped to the hint's block, and the facts were gone after it. The cost moves there:
+  LeEq at `0x4680`/`0x484c`, its premises now the lemma's conclusions, took 207M and 135M, and
+  H36_c4634's largest goal 395M in the corpus run of 2026-12-05: below the 400M cap, but too
+  close. Open: carry the facts past `0x4680`/`0x484c` as an atom too (the next cut's).
+- The head alone (10526 goals) took more than 56 GB at 12 cores and was OOM-killed, with or
+  without `/restartProver`: the memory is Dafny's own, growing with the goals done. Split at
+  `0x441c`, right after the view is built: its facts r27 = N (the hint at `0x434c`) and
+  0x80 <= r27 (the check at `0x4358`, about an earlier SSA version of r27, so not carried).
+- Memory: each solver process holds the method's conditions, so a piece's memory grows with
+  cores (H36_c4b90 OOM-killed at 37 GB with 10). run.sh runs Boogie with `/restartProver`, a
+  fresh Z3 per condition: H36_c4718 took 10 GB at 12 cores with it, 20 GB at 8 without. It does not
+  make costs repeatable: c4718's fact took 247M, over 400M and 253M in three runs, c4634's
+  largest goal 207M and 395M in two.
+
 ## What `pcv.py` features carry over
 
 All of them: the spec language (minus `slots`, plus slot names in invariants), `frame`, `writes`,

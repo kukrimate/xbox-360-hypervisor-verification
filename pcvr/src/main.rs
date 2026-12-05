@@ -105,6 +105,8 @@ fn run() -> pcode::Res<()> {
             // what a call changes, for the stack analysis: the callee's outputs but those it restores
             let outs = |c: &str| contracts.get(c).map(|k| k.outs.iter().filter(|x| !k.saves.contains(x)).cloned().collect()).unwrap_or_default();
             let (cfg, slots) = slots::promote(&cfg, frame, lift_slots, &r.buffers, &outs);
+            let mut parts: Vec<(String, String, Vec<String>)> = vec![];
+            let mut head_cuts: Vec<String> = vec![];
             let (text, contract) = if segments {
                 legacy::gen(&prog, &r, &cfg, &slots, &contracts, &opts)?
             } else {
@@ -116,6 +118,8 @@ fn run() -> pcode::Res<()> {
                 if difftest > 0 {
                     difftest_routine(&r.name, &st, difftest)?;
                 }
+                parts = st.parts;
+                head_cuts = st.head_cuts;
                 (t, c)
             };
             let mut hdr = String::from("include \"../lib/Pcode.dfy\"\ninclude \"../platform/Hv.dfy\"\ninclude \"Tables.dfy\"\n");
@@ -128,7 +132,23 @@ fn run() -> pcode::Res<()> {
                 hdr += "include \"../lib/Lift.dfy\"\n";
             }
             let file = format!("{out}/{}.dfy", r.name);
-            std::fs::write(&file, hdr + "\n" + &text).map_err(|e| format!("{file}: {e}"))?;
+            if parts.is_empty() {
+                std::fs::write(&file, hdr + "\n" + &text).map_err(|e| format!("{file}: {e}"))?;
+            } else {
+                // cut points (doc/pcvr-design.md §20): a file per method, so that Boogie's work on
+                // one method's file is that method's; the shared definitions in {name}_P
+                let inc = |cs: &[String]| cs.iter().map(|c| format!("include \"{c}.dfy\"\n")).collect::<String>();
+                for (pn, pt, calls) in &parts {
+                    let pf = format!("{out}/{pn}.dfy");
+                    let ph = if pn.ends_with("_P") { hdr.clone() } else { format!("include \"{}_P.dfy\"\n{}", r.name, inc(calls)) };
+                    std::fs::write(&pf, ph + "\n" + pt).map_err(|e| format!("{pf}: {e}"))?;
+                    if !pn.ends_with("_P") {
+                        println!("{pn}: cut of {}", r.name);
+                    }
+                }
+                let h = format!("include \"{}_P.dfy\"\n{}", r.name, inc(&head_cuts));
+                std::fs::write(&file, h + "\n" + &text).map_err(|e| format!("{file}: {e}"))?;
+            }
             let cuts: Vec<String> = cfg.cuts.iter().map(|c| format!("{c:#x}")).collect();
             let sl: Vec<String> = slots.iter().map(|s| format!("{}:{}", legacy::slot_name(s.0), s.1)).collect();
             println!("{}: {} instructions, cut points {}; slots [{}]", r.name, cfg.insns.len(), cuts.join(", "), sl.join(" "));

@@ -141,6 +141,9 @@ pub struct Info<'a> {
     pub callee_io: &'a dyn Fn(&str) -> (Vec<String>, Vec<String>),
     pub hints: &'a BTreeMap<u64, Vec<String>>,
     pub loops: BTreeMap<u64, Vec<String>>,
+    /// the cut points (EAs; doc/pcvr-design.md §20): their Inv also names mem, own and the outputs,
+    /// the state the cut's facts are about
+    pub cuts: std::collections::BTreeSet<u64>,
     /// names that are spec variables (registers, slots, own) for hints and invariants
     pub names: &'a dyn Fn(&str) -> Option<V>,
 }
@@ -376,7 +379,16 @@ pub fn flatten(cfg: &ir::Cfg, info: &Info) -> Res<Func<V>> {
             head.push(S::Split);
         }
         if let Some(inv) = info.loops.get(&pc) {
-            head.push(S::Inv(inv.clone(), spec_vars(inv, info.names).into_iter().collect()));
+            let mut xs = spec_vars(inv, info.names);
+            if info.cuts.contains(&pc) {
+                let state = [("mem".to_string(), V::Mem), ("own".to_string(), V::Own)].into_iter().chain(info.outs.iter().map(|r| (r.clone(), V::Reg(r.clone()))));
+                for (w, v) in state {
+                    if !xs.iter().any(|x| x.0 == w) {
+                        xs.push((w, v));
+                    }
+                }
+            }
+            head.push(S::Inv(inv.clone(), xs.into_iter().collect()));
         }
         head.push(S::Comment(format!("@0x{pc:x}: {}", x.txt)));
         for h in info.hints.get(&x.off).into_iter().flatten() {

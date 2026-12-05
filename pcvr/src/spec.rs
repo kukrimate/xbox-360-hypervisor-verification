@@ -1,7 +1,7 @@
 //! .pcvs spec files: `routine NAME @ ENTRY` blocks with `range LO HI`, `modifies`, `requires`,
 //! `hole LO, LEN`, `frame F`, `writes D, N`, `ensures`, `calls`, `saves`, `reveal`, `hint`,
 //! `carry`, `inline`, `ghost`, `vector`, `rely thread`, `jumps PC T1 T2 ...`, `check PC EXPR`,
-//! `stops PC ...`, `havoc PC ...`, `buffer K N`, `stackargs K N`, `calls table PC CONTRACT BASE COUNT`, `implements CONTRACT`; `loop ADDR` blocks
+//! `stops PC ...`, `havoc PC ...`, `buffer K N`, `stackargs K N`, `calls table PC CONTRACT BASE COUNT`, `implements CONTRACT`; `loop ADDR` and `cut ADDR` blocks
 //! with `invariant` and `ghost`. `contract NAME` blocks declare a call contract without code
 //! (`reads`, `modifies`, `saves`, `requires`, `hole`, `ensures`, `ghost`); `contract NAME @ ENTRY`
 //! also makes it the assumed routine at ENTRY (A11), called by contract there. Expressions are
@@ -51,6 +51,9 @@ pub struct Routine {
     pub writes: Option<(String, String)>,
     pub reveal: Vec<String>,
     pub loops: BTreeMap<u64, Loop>,
+    /// cut points (doc/pcvr-design.md §20): the code from each is a Dafny method of its own; its
+    /// `invariant`s (in `loops`) are part of that method's precondition
+    pub cuts: Vec<u64>,
     pub calls: Vec<String>,
     pub ghost: Option<String>,
     pub hints: BTreeMap<u64, Vec<String>>,
@@ -315,6 +318,12 @@ pub fn parse(path: &str) -> Res<Vec<Routine>> {
             "loop" => {
                 let a = hex(rest)?;
                 r.loops.entry(a).or_default();
+                cur_loop = Some(a);
+            }
+            "cut" => {
+                let a = hex(rest)?;
+                r.loops.entry(a).or_default();
+                r.cuts.push(a);
                 cur_loop = Some(a);
             }
             "invariant" => {
