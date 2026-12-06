@@ -196,3 +196,15 @@ lemma RoomIn(k: bv64, a: bv64, r: bv64, c: bv64, b: bv64)
   requires b <= 0x1_0000 && k <= b && a <= b - k && r <= a && c <= r
   ensures k + (a - r) <= b - c && c <= b
 {}
+
+// two ranges of this thread's stack page, [a, a + n) above [b, b + m): their real addresses are
+// apart (a store into a caller's frame misses the callee's own frame: RevNonce)
+lemma StackApart(h1: bv64, a: bv64, n: bv64, b: bv64, m: bv64)
+  requires ValidH1(h1) && b - h1 <= 0x2000 && m <= 0x2000 - (b - h1) && a - h1 <= 0x2000 && n <= 0x2000 - (a - h1)
+  requires 0 < m && b + m - h1 <= a - h1
+  ensures Apart(RealAddr(a), n, RealAddr(b), m)
+{
+  assert a >> 40 == 0 && b >> 40 == 0;
+  assert RealAddr(a) == a + 0x100_0000_0000 && RealAddr(b) == b + 0x100_0000_0000;
+  assert a - b <= 0x2000 && m <= a - b;
+}

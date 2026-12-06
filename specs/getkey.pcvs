@@ -1,0 +1,96 @@
+# 0x39 (HvxKeysGetKey) and the routines of its derived keys.
+
+# 0xb0e0 (stub, K = 0x18 -> far 0x2d310): under the revocation list's lock R (pointer at r2 +
+# 0x1_6328, a boot fact), 16 random bytes into R + 4 (RngD; R + 4 is a cell of R, SPEC §5.5), then
+# copied to [r3, r3 + 0x10) in the caller's frame; R released. 0x39's key 0x42.
+routine RevNonce @ 0xb0e0
+  range 0xb0e0 0xb0e4
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x2d310 0x2d368
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x2d318
+  jumps 0x7d4 0x2d310
+  calls Lock Release RngD
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x400 <= r1 - h1 && r1 - h1 <= 0x1f00 && r3 - r1 <= 0x3f0
+  requires r3 - h1 <= 0x1ef0
+  requires own & 0x8000 == 0 && own & LockBit(RealAddr(r2 + 0x1_6a90)) == 0
+  table    FarPtr 0x80 1
+  table    FarTab 0xae80 0x8c
+  requires BootFacts(mem) && FarPtr(mem) && FarTab(mem)
+  frame    0x70
+  hole     RealAddr(r1 - 0xe0), 0xe0 + (r3 - r1) + 0x10   # its stack, RngD's, up through [r3, + 0x10)
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x77c { FarPtrKept(h1, RealAddr(r1_0 - 0xe0), 0xe0 + (r3_0 - r1_0) + 0x10, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(r1_0 - 0xe0), 0xe0 + (r3_0 - r1_0) + 0x10, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xae98), 4) == 0x2d310; }
+  hint 0x2d324 { BootKept(h1, RealAddr(r1_0 - 0xe0), 0xe0 + (r3_0 - r1_0) + 0x10, mem_0, mem); reveal BootFacts(); }
+  hint 0x2d33c RevBuf(h1, own, r3, 0x10);
+  hint 0x2d350 { StackApart(h1, r29, 1, r1_0 - 0x70, 0x70); assert (r3_0 + 0x10) - (0xe0 + (r3_0 - r1_0) + 0x10) == r1_0 - 0xe0; FrameStore(h1, 0x4_0002_d350, own, r3_0 + 0x10, 0xe0 + (r3_0 - r1_0) + 0x10, r29, 1); }
+loop 0x2d348   # the 16 bytes R + 4.. to r3_0..
+  invariant r1 == r1_0 - 0x70 && r30 == 0x76_01ee_8000 && 1 <= CTR && CTR <= 0x10
+  invariant r31 + CTR == 0x76_01ee_8014 && r29 + CTR == r3_0 + 0x10
+  ghost    own == own_0 | 0x8000
+
+# 0x3620: 0x39's key 0x44: HMAC-SHA-1 under the HV key (EA 0x20, 16 bytes) of three ranges of the
+# key area B = r3 (B + 0x1c, 0xd4 bytes; B + 0x100, 0x1cf8; B + 0x1ef8, 0x2108), r5 bytes of the
+# MAC to r4 (the caller's frame). The context in its frame; the canary checked (0x204).
+routine KeyHmac @ 0x3620
+  range 0x3620 0x36a4
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x3628
+  calls HmacInit HmacUpd HmacFin Check204
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x6b0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires r4 - r1 <= 0x200 && r4 - h1 <= 0x1ee0
+  frame    0x130
+  buffer   -0xe0 0xb4   # the HMAC context (r1 + 0x50, 0xb0 bytes), then the canary
+  hole     RealAddr(r1 - 0x4b0), 0x4b0 + (r4 - r1) + 0x14   # its callees' stack up through the MAC
+  reveal   RealAddr, ValidH1, StackR, InR
+
+# 0x7500: 0x39's key 0x45: clears the flag 0x10_0000 (Flags), SHA-1 of the 0x5c00 bytes at the
+# SoC's base (SocBase(0)), r4 digest bytes to r3 (the caller's frame); if they equal the image's
+# 20 bytes at r2 + 0x1_1bc4 (before version 0x71_0700, else r2 + 0x1_1bb0; CmpCt), sets it again.
+routine FuseDig @ 0x7500
+  range 0x7500 0x75b0
+  calls Flags SocBase ShaS CmpCt
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x670 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_665c)) == 0 && BootFacts(mem)
+  requires r3 - r1 <= 0x300 && r4 <= 0x14 && r3 - h1 <= 0x1ee0
+  frame    0x70
+  hole     RealAddr(r1 - 0x470), 0x470 + (r3 - r1) + 0x14   # Sha's stack up through the digest
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x7524 { BootKept(h1, RealAddr(r1_0 - 0x470), 0x470 + (r3_0 - r1_0) + 0x14, mem_0, mem); }
+  hint 0x7598 { BootKept(h1, RealAddr(r1_0 - 0x470), 0x470 + (r3_0 - r1_0) + 0x14, mem_0, mem); }
+
+# 0x39 (0x7ea0, HvxKeysGetKey): key id r3, the kernel's buffer r4 and its length word at r5. With
+# the flags at EA 0x30 lacking 0x2 or 0x1 only ids 0x39, 0x42, 0x48, 0x49 (else 0xc8000000). The key:
+# for id < 0x39 its slot in the key area B (B + 0x18 + offset; size and flags from the image's
+# tables), for 0x39-0x41, 0x48, 0x49, 0x4d fixed HV data (r2 + 0x1_08b8 .. 0x1_6654), for 0x42 a
+# fresh nonce (RevNonce), 0x44 a MAC of B (KeyHmac), 0x45 a digest of SoC space (FuseDig), into its
+# frame. Exportable keys only (flags 0x0200_0000 with EA 0x30's 0x4, or 0x0100_0000). Both the
+# length word (4 bytes) and the buffer (the kernel's length) are checked (KBuf). Flag 0x4_0000:
+# the key encrypted under an RSA public key of the image (PKCS#1 padding and RsaPub, or for 0x48
+# OAEP with a fresh seed), the result in its frame; else copied as is (fixed size, or the stored
+# length). Then memcpy to the kernel's buffer and the length stored. G2 (which keys may leave) is
+# not covered.
+routine H39 @ 0x7ea0
+  range 0x7ea0 0x8384
+  range 0xa848 0xa870
+  inline 0xa7f8 0xa81c 0x7ea8
+  implements Handler
+  calls Check204 KBuf Memcpy MemcpyF RevNonce KeyHmac FuseDig Popcnt Rc4 OaepEnc ByteRev BnSwap RsaPub Pkcs1Pad
+  callas 0x8230 MemcpyF
+  callas 0x8324 Memcpy
+  stops 0x218
+  frame 0x2f0
+  buffer -0x2a0 0x258   # r1 + 0x50 .. r1 + 0x2a8: the derived keys, seed, RSA block, canary
+  hint 0x8044 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x8090 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x7f44 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x8324 { reveal RangeFree(); FreeBuf(h1, own, r3, r5 & 0xffff_ffff); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockBit

@@ -61,3 +61,24 @@ routine H33 @ 0x7db0
   frame 0x60
   hint 0x7e7c BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem);
   reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit
+
+# 0x37 (0x4f90, save the key vault): if the flags at EA 0x30 have 0x2, 0x1 and 0x4 set (else
+# 0xc8000007) and r4 = 0x4000 (else 0xc8000008): with the lock 0x6a98 held, the kernel buffer r3's
+# hashed view in the window 0x74 (HPage, its lock's: HWinHeld), the key area B (0x4000 bytes,
+# pointer at r2 + 0x1_63c0, a boot fact; read without its lock) copied into it (memcpy), bytes
+# +0xf0..+0x100 zeroed, sealed in place (Seal) and copied back to the raw view (HPageOut); returns 0.
+# Writes only the kernel's buffer, the window (under its lock) and its own stack.
+routine H37 @ 0x4f90
+  range 0x4f90 0x5080
+  implements Handler
+  calls Lock Release HPage Memcpy Seal HPageOut
+  stops 0x218
+  frame 0x70
+  hint 0x501c { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); HViewBuf(h1, own, r3, 0x4000); }
+  hint 0x5040 HViewBuf(h1, own, r3, 0x4000);
+  hint 0x5030 HViewStore(h1, r31, 0x4000, r10, 1, 0x5030, own, RealAddr(h1 + 0x200), 0x1cf8);
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit, HWinHeld
+loop 0x5030   # the 16 bytes +0xf0..+0x100 of the view
+  invariant r10 + CTR == r31 + 0x100 && 1 <= CTR && CTR <= 0x10 && HViewOwned(own, r31, 0x4000)
+  ghost    own == own_0 | 0x400   # the lock 0x6a98 held
+

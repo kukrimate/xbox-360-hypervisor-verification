@@ -49,6 +49,42 @@ routine KPageOut @ 0x3358
   reveal   RealAddr, ValidH1, StackR, InR
   hint 0x33c8 RawBuf(h1, own, r4, r5 << 7, r11);
 
+# 0x33d8 (HPage): for a kernel buffer r3 (128-byte aligned, physical address in [0x4_0000,
+# 0x2000_0000)) of r4 bytes (a nonzero multiple of 128, at most 0x1_0000, inside one 64 KB page,
+# below 0x2000_0000) and r5 in [5, 0x3f] (else the panic 0x218; all compares 32-bit), forms the
+# hashed (selector 1) view of the buffer with whitening 2·r5 and copies the buffer's lines from the
+# raw view into it (LineCopy, A11); returns the view's EA. Its callers pass r5 = 0x3a, 0x3c or 0x3e
+# holding that window's lock (HWinHeld), so the view is theirs (HViewOwned, SPEC §5.5). What it
+# copies in is the kernel's data: untrusted until checked.
+routine HPage @ 0x33d8
+  range 0x33d8 0x34b0
+  calls LineCopy
+  stops 0x218
+  modifies r3 r4 r5 r6 r10 r11 r12 CTR crall r2Save
+  saves    r1 r31 LR
+  requires 0x2e8 <= r1 - h1 && r1 - h1 <= 0x1f00 && r4 <= 0x1_0000
+  requires (r5 == 0x3a || r5 == 0x3c || r5 == 0x3e) && HWinHeld(own, 0x100 + 2 * r5)
+  ensures  HViewOwned(own, r3, r4_0) && r3 & 0x7f == 0
+  frame    0x60
+  hole     RealAddr(r1 - 0xe8), 0xe8   # and LineCopy's save area below the frame
+  reveal   RealAddr, ValidH1, StackR, InR
+  hint 0x3490 { HViewIntro(h1, own, r4, r4_0); HViewIntro(h1, own, r4, r5 << 7); }
+
+# 0x34b8 (HPageOut): for a hashed view r3 as 0x33d8 returns (checked: aligned, bits 63:32 =
+# 0x8000_0100 | 2·r5, r5 in [4, 0x3f], the physical address in [0x4_0000, 0x2000_0000)) of r4 bytes
+# (checked as 0x33d8 does), copies its lines back to the raw view (a tail branch to LineCopy, A11);
+# the panic 0x218 otherwise.
+routine HPageOut @ 0x34b8
+  range 0x34b8 0x356c
+  calls LineCopy
+  stops 0x218
+  modifies r3 r4 r5 r6 r9 r10 r11 r12 CTR crall
+  saves    r1 LR
+  requires 0x288 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x88), 0x88   # LineCopy's save area
+  reveal   RealAddr, ValidH1, StackR, InR
+  hint 0x3564 RawBuf(h1, own, r4, r5 << 7, r11);
+
 # 0x36a8 (seal, FINDINGS D13): for a 0x4000-byte blob r3 (a crypted view of the kernel's buffer,
 # BufOK), draws 8 random bytes at +0x10 (RngF), MAC := HMAC-SHA-1 under the 16-byte key at EA 0x20
 # of [+0x10, +0x4000) and the halfword 0x0712 to [+0, +0x10) (HmacShaF), RC4 key := HMAC of the

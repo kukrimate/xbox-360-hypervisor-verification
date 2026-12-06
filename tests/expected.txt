@@ -38,3 +38,9 @@ H65 0x40002e0d4 FINDINGS D21: seals S0's length of the kernel's view, never comp
 H65 0x40002e080 FINDINGS D21: copies S0's length into the view; that length is unbounded in the model
 H36_c4d3c 0x4edc FINDINGS D19: a random word and the update sequence byte to EA 0x14, with no lock
 H36_c4d3c 0x4ee4 FINDINGS D19: EA 0x10 from the kernel's unauthenticated outer header, with no lock
+KeySet47 0x39e0 FINDINGS D16: AES(K, kernel bytes) into the key cell r2 + 0x1_6600 with no lock
+KeyDerive 0x3c28 FINDINGS D9: a derived key into B + 0xfd80 + 16 i (the final HMAC call) with no lock
+PolicyBits 0x40002e20c FINDINGS D9: the policy bits to B + 0x30 with no lock
+PolicyBits 0x40002e214 FINDINGS D17: the policy bits to P + 0x630 with no lock
+KeyPolicy 0x40002e84c FINDINGS D9: B + 0xc8 from 0x38's checked view with no lock
+KeyPolicy 0x40002e86c FINDINGS D17: P + 0x602 from 0x38's checked view without 0x62c4

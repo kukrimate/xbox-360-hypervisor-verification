@@ -1,0 +1,61 @@
+# 0x41 (HvxKeysSaveSystemUpdate): the kernel's system-update blob re-sealed in a hashed view of its
+# buffer (window 0x78, under 0x6610; SPEC §5.5), and its version check (FINDINGS D19).
+
+# 0x35b0: (r3, r4) -> r3: 1 if the masked word matches, else 0. With the flag 0x8000 of EA 0x30
+# clear the mask is all ones; with it set, B + 0x30 (the key area, pointer at r2 + 0x1_63c0) if the
+# bit 0x20 of the halfword at EA 0x6 is set, else 0. m := sext(r3) & mask; r4 == 0: m != 0;
+# otherwise m == sext(r4). A leaf: loads only.
+routine VerMatch @ 0x35b0
+  range 0x35b0 0x361c
+  modifies r3 r9 r10 r11 crall
+  saves    r1 LR
+  requires r2 == 0x2_0000_0000
+
+# 0x41 (0x5b40, HvxKeysSaveSystemUpdate): if the flags at EA 0x30 have 0x1 and 0x2 set and the
+# boot flags at EA 0x6 allow it (else 0xc8000020), for a 64 KB-aligned kernel buffer r3 of r4 =
+# 0x1_0000 bytes (32-bit compare; else 0xc8000021): with the lock 0x6610 held, the buffer's hashed
+# view in the window 0x78 (HPage). Its header checked (magic, length in [0x360, 0x1_0000], version
+# word, +0x10 equal to EA 0x10: FINDINGS D19, +0x14 against EA 0x14 and EA 0x2, VerMatch), its
+# body [+0x30, len) RC4-decrypted in place under HMAC(HV key, nonce +0x20); then +0x21b, +0x21c set
+# (from EA 0x14 and r2 + 0x1_6620), a fresh nonce drawn into +0x20 (RngF), the MAC of the header
+# and body written to +0x220, the body re-encrypted. On failure the view is zeroed (ZeroLines).
+# Either way it is copied back (HPageOut) and the lock released. Writes only the kernel's buffer,
+# the window (under its lock) and its own stack.
+routine H41 @ 0x5b40
+  range 0x5b40 0x5f60
+  range 0xa844 0xa870
+  inline 0xa7f4 0xa81c 0x5b48
+  implements Handler
+  calls Check204 Lock Release HPage MemcpyF Memcpy HmacShaS Rc4Init Rc4Run Memset RngF ZeroLines HPageOut VerMatch
+  callas 0x5d3c MemcpyF
+  callas 0x5de4 Memcpy
+  stops 0x218
+  frame 0x3f0
+  buffer -0x3a0 0x348   # r1 + 0x50 .. r1 + 0x398: HmacSha's stack arguments, the RC4 state (+0x60),
+                        # the MAC (+0x170), the key (+0x180), the header copy (+0x190), the canary
+  keep 0x394 4 0x5d68 0x5d94
+  hint 0x5d68 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x3a0 8 0x5d80 0x5d94
+  hint 0x5d80 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x394 4 0x5e84 0x5ea8
+  hint 0x5e84 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x3a0 8 0x5e98 0x5ea8
+  hint 0x5e98 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x394 4 0x5eb4 0x5ed8
+  hint 0x5eb4 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  keep 0x3a0 8 0x5ec8 0x5ed8
+  hint 0x5ec8 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  hint 0x5bf8 FrameStore(h1, 0x5bf8, own, r1_0, 0x3f0, r10, 1);
+  hint 0x5db4 { HViewSub(own, r31, 0x1_0000, 0x30, r27); HViewBuf(h1, own, r31 + 0x30, r27); }
+  hint 0x5dd4 { HViewSub(own, r31, 0x1_0000, 0x30, 0x200); HViewBuf(h1, own, r31 + 0x30, 0x200); }
+  hint 0x5de4 { HViewSub(own, r31, 0x1_0000, 0x30, 0x1c0); HViewBuf(h1, own, r31 + 0x30, 0x1c0); }
+  hint 0x5dfc HViewStore(h1, r31, 0x1_0000, r31 + 0x21b, 1, 0x5dfc, own, RealAddr(h1 + 0x200), 0x1cf8);
+  hint 0x5e1c HViewStore(h1, r31, 0x1_0000, r31 + 0x21c, 4, 0x5e1c, own, RealAddr(h1 + 0x200), 0x1cf8);
+  hint 0x5e68 HViewStore(h1, r31, 0x1_0000, r31 + 0x21c, 4, 0x5e68, own, RealAddr(h1 + 0x200), 0x1cf8);
+  hint 0x5e74 { HViewSub(own, r31, 0x1_0000, 0x20, 0x10); HViewBuf(h1, own, r31 + 0x20, 0x10); }
+  hint 0x5ed4 { HViewSub(own, r31, 0x1_0000, 0x220, 0x10); HViewBuf(h1, own, r31 + 0x220, 0x10); }
+  hint 0x5ef4 { HViewSub(own, r31, 0x1_0000, 0x30, r27); HViewBuf(h1, own, r31 + 0x30, r27); }
+  hint 0x5f0c HViewBuf(h1, own, r31, 0x1_0000);
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit, HWinHeld
+loop 0x5bf0   # the 16-byte key r2 + 0x1_6510 into the frame (+0x180)
+  invariant r1 == r1_0 - 0x3f0 && r10 + CTR == r1 + 0x190 && r11 + CTR == 0x2_0001_6520 && 1 <= CTR && CTR <= 0x10

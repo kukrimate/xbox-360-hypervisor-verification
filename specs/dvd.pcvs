@@ -1,0 +1,208 @@
+
+# 0x25970: the DVD lock's conditional acquire. Takes 0x6e50; if bit 0x800 of the header flags at
+# 0x30 is set and r3 equals the word at r2 + 0x1_6e14, returns 1 still holding it; otherwise
+# records r3 in the result block r2 + 0x1_6e28.. (10 words from its frame, only 3 of them written:
+# FINDINGS D8), clears the DVD state (0x25138, inlined), releases it and returns 0.
+routine DvdAcquire @ 0x25970
+  range 0x25970 0x25a14
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x25978
+  inline 0x25138 0x251b0 0x259f4
+  calls Lock Release Memset
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x300 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_6e50)) == 0
+  ensures  r3 <= 1
+  frame    0x100   # its frame (0xa0) and the inlined 0x25138's (0x60)
+  buffer   -0x50 0x28   # the result words, read back by the copy loop through a pointer
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InStack, InR, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, OwnedCell, OwnedRange, RangeOwnedE, OwnNext
+  ghost    own == (if r3 != 0 then own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50)) else own_0)
+loop 0x259d4   # the 10 result words: CTR left
+  invariant r1 == r1_0 - 0xa0 && 1 <= CTR && CTR <= 0xa && r30 == r2_0 + 0x1_6e50 && r29 == 0
+  invariant r10 == r1_0 - 0xa0 + 0x50 + 4 * (0xa - CTR) && r9 == r2_0 + 0x1_6e28 + 4 * (0xa - CTR)
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50))
+
+# 0x25a18: the DVD lock's release with a result: r3 = 0 records r4 at r2 + 0x1_6e14; otherwise
+# clears the DVD state (the bytes at r2 + 0x1_000c and 0x1_6e10, memset of 0x270 bytes from
+# r2 + 0x1_6ba0, r2 + 0x1_6e14 = 1). Then releases 0x6e50 and returns 0. Cells of 0x6e50 (§5.5).
+routine DvdRelease @ 0x25a18
+  range 0x25a18 0x25a88
+  calls Release Memset
+  modifies r0 r3 r4 r5 r6 r10 r11 r12 CTR crall xer_so r2Save
+  saves    r1 LR
+  requires r2 == 0x2_0000_0000 && 0x260 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_6e50)) != 0
+  frame    0x60
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InStack, InR, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, OwnedCell, OwnedRange, RangeOwnedE, OwnNext
+  ghost    own == own_0 & !LockBit(RealAddr(r2_0 + 0x1_6e50))
+
+# 0x2d (HvxDvdAuthGetNextLBAIndex): stub 0xb1d8 (K = 0x94) -> far 0x27928. DvdAcquire(5) (else
+# 0xc8000086); KBuf(r3, 4). DVD state byte r2 + 0x1_6e10 clear: result 0xf recorded (10 words from
+# its frame, D8), 0xc8000084. Else by the mode word D + 0x148 (D = r2 + 0x1_6ba0): 0, 1, 2 store
+# the word D + 0x138, + 0x260 or + 0x264 to the kernel's word; otherwise result 0x10 recorded, the
+# mode cleared, 0xc8000085. DvdRelease(r30, 6).
+routine H2d @ 0xb1d8
+  range 0xb1d8 0xb1dc
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x27928 0x27a68
+  implements Handler
+  calls DvdAcquire KBuf DvdRelease
+  stops 0x218
+  jumps 0x7d4 0x27928
+  frame 0x90
+  buffer -0x40 0x28   # the result words
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf14), 4) == 0x27928; }
+  hint 0x279f4 { KBufKFree(h1, r31, 4); reveal RangeFree(); FreeBuf(h1, own, r3, 4); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+loop 0x2799c   # the 10 result words (0xf): CTR left
+  invariant r1 == r1_0 - 0x90 && 1 <= CTR && CTR <= 0xa
+  invariant r11 == r1_0 - 0x40 + 4 * (0xa - CTR) && r10 == r2_0 + 0x1_6e28 + 4 * (0xa - CTR)
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50))
+loop 0x27a20   # the 10 result words (0x10)
+  invariant r1 == r1_0 - 0x90 && 1 <= CTR && CTR <= 0xa && r8 == r2_0 + 0x1_6ba0
+  invariant r11 == r1_0 - 0x40 + 4 * (0xa - CTR) && r10 == r2_0 + 0x1_6e28 + 4 * (0xa - CTR)
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50))
+
+# 0x24e50: 0x27's NV page, version 0x3b: into the kernel's buffer r3 (the raw view, KBuf's result
+# + 8, 0x42 bytes free): 0x32 bytes cleared, bytes 0, 1 (0x3b and 0x30), at + 2 and + 0x12 two
+# 16-byte blocks AES-CBC-encrypted (0x20128) under the key area's key B + 0x100 with the IV r2 +
+# 0x1_0030 (copied to its frame): r2 + 0x1_0020 and r2 + 0x1_6b90, at + 0x22 the 16 bytes at r2 +
+# 0x1_0030. Which HV values may leave (G2) is not covered.
+routine DvdNv1 @ 0x24e50
+  range 0x24e50 0x24f58
+  calls Memset AesKeyD AesCbcD Check204
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x600 <= r1 - h1 && r1 - h1 <= 0x1f00 && BootFacts(mem)
+  requires r3 >> 32 == 0x8000_0000 && 0x4_0000 <= r3 & 0xffff_ffff && r3 & 0xffff_ffff <= 0x2000_0000 - 0x42
+  frame    0x1e0
+  buffer   -0x190 0x170   # the AES context (r1 + 0x50, 0x160) and the IV (r1 + 0x1b0)
+  hole     RealAddr(r1 - 0x330), 0x330
+  reveal   RealAddr, ValidH1, StackR, InR, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, InStack
+  hint 0x24e7c { reveal RangeFree(); assert RangeOK(h1, own, r3, 0x32); }
+  hint 0x24ea0 { BootKept(h1, RealAddr(r1_0 - 0x330), 0x330, mem_0, mem); reveal BootFacts(); }
+  hint 0x24ef4 { reveal RangeFree(); FreeBuf(h1, own, r6, 0x10); }
+  hint 0x24f14 { reveal RangeFree(); FreeBuf(h1, own, r6, 0x10); }
+loop 0x24ec4
+  invariant r1 == r1_0 - 0x1e0 && 1 <= CTR && CTR <= 0x10 && r31 == r3_0 && r30 == r2_0 + 0x1_0030
+  invariant r10 + CTR == r2_0 + 0x1_0040 && r9 + CTR == r1_0 - 0x30 + 0x10
+loop 0x24f28
+  invariant r1 == r1_0 - 0x1e0 && 1 <= CTR && CTR <= 0x10 && r31 == r3_0 && r30 == r2_0 + 0x1_0030
+  invariant r9 + CTR == r2_0 + 0x1_0040 && r11 + CTR == r3_0 + 0x32
+
+# 0x24f60: 0x27's NV page, version 0x28: into the kernel's buffer r3 as 0x24e50 (0x42 bytes cleared,
+# bytes 0, 1), a key derived by 0x23620 from B + 0x100 and r2 + 0x1_0030 (its frame), the two blocks
+# encrypted under it, the 16 bytes at r2 + 0x1_0030 at + 0x22, a hash (0x20300) of + 2..+ 0x22
+# with r2 + 0x1_0578, and at + 0x32 a value derived by 0x23620 from it. G2 not covered.
+routine DvdNv2 @ 0x24f60
+  range 0x24f60 0x250b0
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x24f68
+  calls Memset DvdMac AesKeyD AesCbcD DvdHash Check204
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x760 <= r1 - h1 && r1 - h1 <= 0x1f00 && BootFacts(mem)
+  requires r3 >> 32 == 0x8000_0000 && 0x4_0000 <= r3 & 0xffff_ffff && r3 & 0xffff_ffff <= 0x2000_0000 - 0x42
+  frame    0x220
+  buffer   -0x1d0 0x1a0   # the AES context (r1 + 0x50), the blocks r1 + 0x1b0 .. 0x1f0
+  hole     RealAddr(r1 - 0x540), 0x540
+  reveal   RealAddr, ValidH1, StackR, InR, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, InStack
+  hint 0x24f84 { reveal RangeFree(); assert RangeOK(h1, own, r3, 0x42); }
+  hint 0x24fd0 { BootKept(h1, RealAddr(r1_0 - 0x540), 0x540, mem_0, mem); reveal BootFacts(); }
+  hint 0x25030 { reveal RangeFree(); FreeBuf(h1, own, r6, 0x10); }
+  hint 0x25050 { reveal RangeFree(); FreeBuf(h1, own, r6, 0x10); }
+  hint 0x250a0 { reveal RangeFree(); FreeBuf(h1, own, r6, 0x10); }
+loop 0x24ffc
+  invariant r1 == r1_0 - 0x220 && 1 <= CTR && CTR <= 0x10 && r31 == r3_0 && r30 == r2_0 + 0x1_0030
+  invariant r10 + CTR == r2_0 + 0x1_0040 && r9 + CTR == r1_0 - 0x50 + 0x10
+loop 0x25064
+  invariant r1 == r1_0 - 0x220 && 1 <= CTR && CTR <= 0x10 && r31 == r3_0 && r29 == r3_0 + 2 && r30 == r2_0 + 0x1_0030
+  invariant r9 + CTR == r2_0 + 0x1_0040 && r11 + CTR == r3_0 + 0x32
+
+# 0x27 (HvxDvdAuthBuildNVPage): stub 0xb198 (K = 0x74) -> far 0x250b8. Under the DVD lock 0x6e50:
+# KBuf(r3, 0x4a); by bit 0x200 of the halfword at P + 0x604 (P: the pointer at r2 + 0x1_62d0, a
+# boot fact) 0x24f60 or 0x24e50 on the buffer + 8. Returns 0.
+routine H27 @ 0xb198
+  range 0xb198 0xb19c
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x250b8 0x25134
+  implements Handler
+  calls Lock Release KBuf DvdNv1 DvdNv2
+  stops 0x218
+  jumps 0x7d4 0x250b8
+  frame 0x70
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaef4), 4) == 0x250b8; }
+  hint 0x250f4 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x25108 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x25110 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+
+# 0x29 (HvxDvdAuthRecordAuthenticationPage): stub 0xb1e0 (K = 0x98) -> far 0x26a10. DvdAcquire(1)
+# (else 0xc8000086); KBuf(r3, 0x2a); the 0x22 bytes at + 8 copied to the DVD state D = r2 +
+# 0x1_6ba0, then D + 2.. replaced by the kernel's block + 0xa AES-CBC-decrypted (key r2 + 0x1_0020,
+# IV the kernel's + 0x1a, copied to its frame); state word r2 + 0x1_6e14 = 2; 0x6e50 released.
+# D's cells are owned under 0x6e50 (SPEC §5.5).
+routine H29 @ 0xb1e0
+  range 0xb1e0 0xb1e4
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x26a10 0x26b08
+  implements Handler
+  calls DvdAcquire KBuf AesKeyD Memcpy AesCbcD Release Check204
+  stops 0x218
+  jumps 0x7d4 0x26a10
+  frame 0x1e0
+  buffer -0x190 0x170   # the AES context (r1 + 0x50) and the IV (r1 + 0x1b0)
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf18), 4) == 0x26a10; }
+  hint 0x26a90 FrameStore(h1, 0x4_0002_6a90, own, r1_0, 0x1e0, r9, 1);
+  hint 0x26ab0 { assert RangeOwnedE(own, r3, 0x22); }
+  hint 0x26acc { assert RangeOwnedE(own, r6, 0x10); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext, RangeOwnedE, OwnedRange
+loop 0x26a88   # the IV, kernel's + 0x1a to the frame
+  invariant r1 == r1_0 - 0x1e0 && 1 <= CTR && CTR <= 0x10
+  invariant r10 + CTR == r31 + 0x2a && r9 + CTR == r1_0 - 0x20
+  invariant r31 >> 32 == 0x8000_0000
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50))
+
+# 0x3570: r3 := 1 if the r4 bytes at r3 are all zero, else 0 (a leaf, loads only)
+routine IsZero @ 0x3570
+  range 0x3570 0x359c
+  modifies r3 r4 r10 r11 crall
+loop 0x3588
+  invariant true
+
+# 0x28 (HvxDvdAuthVerifyNVPage): stub 0xb218 (K = 0xb4) -> far 0x268a0. r4 < 0 (signed word):
+# 0xc8000080. Version 0x28 or 0x3b by bit 0x200 of P + 0x604 (P at r2 + 0x1_62d0, a boot fact);
+# KBuf(r3, 0x4a); under the DVD lock 0x6e50: if the page's + 8 (low 6 bits) and + 9 match, its 0x20
+# bytes at + 0xa AES-CBC-decrypted (key r2 + 0x1_0020, IV r2 + 0x1_0030) into its frame; the first
+# block nonzero and the second equal to r2 + 0x1_6b90 (Cmp): Flags(0x800, 0), result 7 and 0;
+# else result 5 or 6 and 0xc8000080. The result and 0 to r2 + 0x1_6e20/24 (cells of 0x6e50).
+routine H28 @ 0xb218
+  range 0xb218 0xb21c
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x268a0 0x26a0c
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x268a8
+  implements Handler
+  calls Lock Release KBuf AesKeyD AesCbcS IsZero Cmp Flags Check204
+  stops 0x218
+  jumps 0x7d4 0x268a0
+  frame 0x210
+  buffer -0x1c0 0x190   # the AES context (r1 + 0x50), the IV (r1 + 0x1b0), the plain page (+ 0x1c0)
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf34), 4) == 0x268a0; }
+  hint 0x268dc { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal BootFacts(); }
+  hint 0x2695c FrameStore(h1, 0x4_0002_695c, own, r1_0, 0x210, r9, 1);
+  hint 0x269bc { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+loop 0x26954   # the IV r2 + 0x1_0030 to the frame
+  invariant r1 == r1_0 - 0x210 && 1 <= CTR && CTR <= 0x10 && r30 >> 32 == 0x8000_0000 && r29 == r2_0 + 0x1_6e50
+  invariant r10 + CTR == r2_0 + 0x1_0040 && r9 + CTR == r1_0 - 0x60 + 0x10
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50))

@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(H, "out")
 # in dependency order: a routine may call those before it
-SPECS = ["handler", "lock", "release", "getversion", "memset", "far", "h5d", "refill", "syscall", "helpers", "assumed", "handlers", "farstubs", "farlocks", "kbuf", "settings", "exvault", "keys", "rsa", "revoke", "revlist", "license", "imgkey", "shim", "bootldr"]
+SPECS = ["handler", "lock", "release", "getversion", "memset", "far", "h5d", "refill", "syscall", "helpers", "assumed", "handlers", "farstubs", "farlocks", "kbuf", "settings", "exvault", "keys", "rsa", "revoke", "revlist", "license", "imgkey", "shim", "bootldr", "update", "getkey", "dvd", "setkey"]
 
 def expected():
     exp = set()

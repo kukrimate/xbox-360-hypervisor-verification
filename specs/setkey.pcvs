@@ -1,0 +1,146 @@
+# 0x38 (HvxKeysSetKey) and the routines of its sub-operations. Its stores into the key area B and
+# the key cell r2 + 0x1_6600, with no lock, are FINDINGS D9 and D16: the specs fail exactly there
+# (tests/expected.txt), per the decision of SPEC §5.5 (key area).
+
+# 0x7498: checks the key area's RSA signature: KeyHmac of B (r3) into its frame, RsaVerify of the
+# signature at B + 0x1df8 under the image's key r2 + 0x1_1318. Returns its result. Loads only.
+routine KeyChk @ 0x7498
+  range 0x7498 0x74f8
+  calls KeyHmac RsaVerify Check204
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x1400 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_6978)) == 0
+  frame    0x80
+  buffer   -0x30 0x18   # the MAC
+  hole     RealAddr(r1 - 0xf80), 0xf80   # RsaVerify's stack below its frame
+  reveal   RealAddr, LockBit, ValidH1, StackR, InR
+
+# 0x3a00: 0x38's key 0x4d: with EA 0x30 & 2 and & 0x40, for r4 = 0x100, the kernel's 0x100 bytes
+# (KBuf) into its frame, checked as a signature over the digest r2 + 0x1_6640 under the key r2 +
+# 0x1_1a78, or under r2 + 0x1_09c8 if its size word is 0x20; if valid, sets the flag 0x8_0000.
+routine KeyRsa4d @ 0x3a00
+  range 0x3a00 0x3b0c
+  calls KBuf MemcpyF RsaVerify Flags Check204
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x1500 <= r1 - h1 && r1 - h1 <= 0x1f00 && BootFacts(mem)
+  requires own & LockBit(RealAddr(r2 + 0x1_6978)) == 0 && own & LockBit(RealAddr(r2 + 0x1_665c)) == 0
+  frame    0x170
+  buffer   -0x120 0x100   # the signature
+  hole     RealAddr(r1 - 0x1070), 0x1070
+  reveal   RealAddr, LockBit, LockWord, ValidH1, StackR, InR
+  hint 0x3ac8 { BootKept(h1, RealAddr(r1_0 - 0x1070), 0x1070, mem_0, mem); }
+
+# 0x3980: 0x38's key 0x47: for r5 = 0x10, AES-128 (key r2 + 0x1_6510) of the kernel's 16 bytes
+# into r3 = r2 + 0x1_6600, with no lock (FINDINGS D16: fails at the AES block's output).
+routine KeySet47 @ 0x3980
+  range 0x3980 0x39fc
+  calls KBuf AesKey AesBlock
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x500 <= r1 - h1 && r1 - h1 <= 0x1f00
+  frame    0x1d0
+  buffer   -0x180 0x160   # the AES context
+  hole     RealAddr(r1 - 0x260), 0x260
+  reveal   RealAddr, ValidH1, StackR, InR
+
+# 0x3b10: 0x38's keys 0xe0-0xe7: for r5 = 0x10, an HMAC-SHA-1 keyed by the kernel's 16 bytes over
+# HV data (r2 + 0x1_6400, 0x1_6510, 0x1_1b98, EA 0x18, r2 + 0x1_08b8, EA 0x54, r2 + 0x1_1008,
+# B + 0xf0, r2 + 0x1_0ff8), its first 16 bytes into r3 = B + 0xfd80 + 16·i, with no lock (FINDINGS
+# D9: fails at the final call's output). Which values the MAC reveals (G2) is not covered.
+routine KeyDerive @ 0x3b10
+  range 0x3b10 0x3c4c
+  calls KBuf HmacInit HmacUpd HmacFin Check204
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x6a0 <= r1 - h1 && r1 - h1 <= 0x1f00 && BootFacts(mem)
+  frame    0x120
+  buffer   -0xd0 0xb4   # the HMAC context, the canary
+  hole     RealAddr(r1 - 0x4a0), 0x4a0
+  reveal   RealAddr, ValidH1, StackR, InR
+  hint 0x3bfc { BootKept(h1, RealAddr(r1_0 - 0x4a0), 0x4a0, mem_0, mem); reveal BootFacts(); }
+
+# 0x2e1d0: the policy bits: unless B + 0x1a has bit 1 (then 0) or lacks bit 2, r3 masked by the
+# word at r2 + 0x1_62f0; stored at B + 0x30 and P + 0x630, with no lock (FINDINGS D9, D17).
+routine PolicyBits @ 0x2e1d0
+  range 0x2e1d0 0x2e218
+  modifies r3 r9 r10 r11 crall
+  requires r2 == 0x2_0000_0000 && BootFacts(mem)
+  reveal   RealAddr
+  hint 0x2e1d4 { reveal BootFacts(); }
+  hint 0x2e210 { reveal BootFacts(); }
+
+# 0xb140 (stub, K = 0x48 -> far 0x2e800): 0x38's key 0x46 applied from its checked view r3: the
+# policy bits (B + 0x30 & ~r3[0] | r3[8], PolicyBits), then the halfword r3 + 0x10 (if nonzero) to
+# B + 0xc8 and, if 0x7fff, flag 0x1000 and r3 + 0x12 to P + 0x602; all with no lock (FINDINGS D9,
+# D17: the spec fails at those stores).
+routine KeyPolicy @ 0xb140
+  range 0xb140 0xb144
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x2e800 0x2e884
+  jumps 0x7d4 0x2e800
+  calls PolicyBits Flags
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x380 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_665c)) == 0 && HViewOwned(own, r3, 0x14)
+  table    FarPtr 0x80 1
+  table    FarTab 0xae80 0x8c
+  requires BootFacts(mem) && FarPtr(mem) && FarTab(mem)
+  frame    0x60
+  hole     RealAddr(r1 - 0xd0), 0xd0
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x77c { FarPtrKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaec8), 4) == 0x2e800; }
+  hint 0x2e818 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); HViewBuf(h1, own, r3_0, 0x14); }
+  hint 0x2e830 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); }
+  hint 0x2e848 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e85c { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); }
+  hint 0x2e868 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+
+# 0x3c50: 0x38's key 0x46: for a page-aligned r3 and r4 = 0x1000, with EA 0x30 & 0x8 clear: under
+# the lock 0x6a98 the buffer's hashed view in the window 0x74 (HPage), its [+0x110, +0x1000)
+# AES-CBC-decrypted in place (key EA 0x20, IV + 0x100 via its frame), HMACed (key EA 0x20) into its
+# frame and checked as RSA-signed (signature at + 0, key r2 + 0x1_1318 or 0x1_0ad8 by + 0x110 bit
+# 0); then type + 0x114 = 1, the versions + 0x11c/+ 0x120 against EA 2, and the console + 0x128
+# against P + 0x20; if all hold, KeyPolicy on + 0x130. The view's first 0x1000 bytes cleared
+# (ZeroLines) and copied back (HPageOut).
+routine Key46 @ 0x3c50
+  range 0x3c50 0x3e78
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x3c58
+  calls Lock Release HPage AesKey AesCbcV HmacShaT RsaVerify KeyPolicy ZeroLines HPageOut Check204
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x1600 <= r1 - h1 && r1 - h1 <= 0x1f00 && BootFacts(mem)
+  requires own & LockBit(RealAddr(r2 + 0x1_6a98)) == 0 && own & LockBit(RealAddr(r2 + 0x1_6978)) == 0
+  requires own & LockBit(RealAddr(r2 + 0x1_665c)) == 0
+  table    FarPtr 0x80 1
+  table    FarTab 0xae80 0x8c
+  requires FarPtr(mem) && FarTab(mem)
+  frame    0x210
+  buffer   -0x1c0 0x198   # the AES context (r1 + 0x60), the IV (+ 0x1c0), the MAC (+ 0x1d0), the canary
+  isolate   # two overlapping stack-argument keeps time out together without it (probes 2026-12-06)
+  hole     RealAddr(r1 - 0x1400), 0x1400
+  keep 0x1c0 8 0x3d30 0x3d48
+  hint 0x3d30 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x1b4 4 0x3d3c 0x3d48
+  hint 0x3d3c { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  hint 0x3d48 { assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x14; assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x1d0; }
+  hint 0x3cd8 { HViewSub(own, r31, 0x1000, r10 - r31, 1); HViewBuf(h1, own, r10, 1); }
+  hint 0x3ce0 FrameStore(h1, 0x3ce0, own, r1_0, 0x1400, r9, 1);
+  hint 0x3d14 { HViewSub(own, r31, 0x1000, 0x110, 0xef0); HViewBuf(h1, own, r30, 0xef0); }
+  hint 0x3e04 { BootKept(h1, RealAddr(r1_0 - 0x1400), 0x1400, mem_0, mem); reveal BootFacts(); }
+  hint 0x3e1c { HViewSub(own, r31, 0x1000, 0x130, 0x14); BootKept(h1, RealAddr(r1_0 - 0x1400), 0x1400, mem_0, mem); FarPtrKept(h1, RealAddr(r1_0 - 0x1400), 0x1400, mem_0, mem); FarTabKept(h1, RealAddr(r1_0 - 0x1400), 0x1400, mem_0, mem); }
+  hint 0x3e38 HViewBuf(h1, own, r3, 0x1000);
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR, HWinHeld
+loop 0x3cd8   # the IV, view + 0x100 to the frame
+  invariant r1 == r1_0 - 0x210 && 1 <= CTR && CTR <= 0x10 && r29 == r2_0 + 0x1_6a98
+  invariant r10 + CTR == r31 + 0x110 && r9 + CTR == r1_0 - 0x50 + 0x10 && HViewOwned(own, r31, 0x1000)
+  ghost    own == own_0 | 0x400   # the lock 0x6a98 held

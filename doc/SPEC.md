@@ -172,6 +172,15 @@ Goals, for every reachable state and every thread:
     lengths' low words reach 2^32 together, which its requires exclude, FINDINGS D22); RSA-2048
     `0x20680` (`Rsa2048`, its stack 0x700); AES's key schedule as `AesKeyD2` (the context in the
     caller's frame as a second hole).
+  - for 0x39, 0x41, 0x38 and the DVD handlers (each read 2026-12-06): HMAC-SHA-1 through `0xb458`
+    with its MAC in the caller's frame (`HmacShaS`, `HmacShaT`, the window as a second hole) and
+    in three calls `0xb468`, `0xb470`, `0xb460` (`HmacInit`, `HmacUpd`, `HmacFin`); SHA-1 `0xb4d8`
+    with the digest above the caller's frame (`ShaS`); the PKCS#1 v1.5 padding `0xb3a8`
+    (`Pkcs1Pad`) and OAEP encoding `0xb440` (`OaepEnc`, which checks its lengths before any
+    store); the in-place byte reversal `0xb498` (`ByteRev`) and the bit count `0xb450` (`Popcnt`, no
+    store); the DVD's AES-based one-way functions `0x23620` (`DvdMac`) and `0x20300` (`DvdHash`);
+    AES-CBC with its output and IV in the caller's frame (`AesCbcS`, `0x20128`) or its output an
+    owned hashed view (`AesCbcV`, `0xb370`). Each stores only in its stack and its stated output.
   - The count of the import-shim table (§4.9) is kept by `MemcpyF`, `AesKeyD` and `AesBlockD`
     (`keepst`, 2026-12-04): each stores only in its holes, which its requires put in the stack or
     in `BufOK` memory, and neither covers the count.
@@ -575,7 +584,47 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   `LineCopy`) and its copy back `0x3358` (`KPageOut`, a tail call), `0x398` (`RmiSet`), the seals
   `0x36a8` (`Seal`, 0x4000 bytes) and `0x6828` (`SetSeal`, 0x400) and the opens `0x3760` (`Open`)
   and `0x6760` (`SetOpen`), each for a `BufOK` blob, and `0x2b70` (`SetBump`, loads only).
-- ASSUMED (the dispatcher's result depends on them): the other 43 distinct targets of the table.
+- VERIFIED: 0x37 (`0x4f90`, save the key vault; `specs/keys.pcvs`): under the lock 0x6a98, the
+  kernel buffer's hashed view in the window 0x74 (below), the key area B copied into it (memcpy),
+  16 bytes zeroed, sealed in place (`Seal`) and copied back; it writes only the kernel's buffer,
+  the window and its own stack. Unlike 0x50's crypted view (FINDINGS D14), the hashed view is not
+  readable by the kernel (I1: hashed translations only to K). With it, the routines of the hashed
+  views (`specs/kbuf.pcvs`): `0x33d8` (`HPage`: checks the buffer, forms the view with whitening
+  2·r5 and copies the buffer in by `LineCopy`) and `0x34b8` (`HPageOut`: checks the view, copies
+  it back, a tail call).
+- VERIFIED: 0x41 (`0x5b40`, the update-key handler; `specs/update.pcvs`): under the lock 0x6610,
+  the kernel buffer's hashed view in the window 0x78 (`HPage`), its header checked (`VerMatch`
+  `0x35b0`), a 0x10-byte key derived by `HmacShaS` (A11) from the view, the body decrypted and
+  re-encrypted with RC4 in place, a fresh random tail, the view copied back (`HPageOut`). It writes
+  only the window, the kernel's buffer and its own stack; it takes no HV state (its +0x10 check
+  reads EA 0x10, FINDINGS D19, assumed the worst case). `RangeOK` now also admits an owned hashed
+  view (`HViewOwned`), so `writes` routines (memset, `ZeroLines`) may write one.
+- VERIFIED: 0x39 (`0x7ea0`, get a key; `specs/getkey.pcvs`): its key, from the key area B (slots
+  below 0x39, B + offset from the image's tables), fixed HV data, a fresh nonce (0x42, `0xb0e0`:
+  `RevNonce`, under the revocation list's lock), a MAC of B (0x44, `0x3620`: `KeyHmac`), a digest of
+  SoC space (0x45, `0x7500`: `FuseDig`), into its frame; optionally encrypted under an RSA key of
+  the image (PKCS#1 v1.5 or OAEP for 0x48); then copied to the kernel's buffer after `KBuf` on the
+  buffer and the length word. It writes only the kernel's buffer, the revocation list's nonce cells
+  (owned) and its own stack. Which keys may leave (G2) is not covered.
+- VERIFIED (`specs/dvd.pcvs`): the DVD lock's conditional acquire `0x25970` (`DvdAcquire`, result 0
+  or 1) and release `0x25a18` (`DvdRelease`); 0x27 (`0x250b8`, build the NV page: `0x24e50` and
+  `0x24f60`, `DvdNv1`/`DvdNv2`, write only the kernel's buffer and their stacks), 0x28 (`0x268a0`,
+  verify the NV page into its frame; `0x3570` `IsZero`), 0x29 (`0x26a10`, record the
+  authentication page into the DVD state, cells of 0x6e50) and 0x2d (`0x27928`, the next LBA index
+  to the kernel's word). PENDING: 0x2b (`0x27cf0`) verifies against a contract of `0x27778`, whose
+  own proof needs a fact about owned cells across environment steps, and 0x2e (`0x27a70`) needs the
+  DVD state's monitor invariant (doc/paging-design.md); 0x2a, 0x2c, 0x74-0x76 to do.
+
+- 0x38 (`0x7a90`, set a key; `specs/setkey.pcvs`), its sub-operations so far: VERIFIED `0x7498`
+  (`KeyChk`, the key area's RSA check), `0x3a00` (`KeyRsa4d`, key 0x4d: an RSA-checked flag) and
+  `0x3c50` (`Key46`, key 0x46: under 0x6a98 the buffer's hashed view in the window 0x74, decrypted
+  in place, HMACed, RSA-checked, version- and console-checked, then applied); FAIL exactly at their
+  lockless writes, as FINDINGS D9, D16, D17 and §5.5 decide: `0x3980` (`KeySet47`, r2 + 0x1_6600),
+  `0x3b10` (`KeyDerive`, B + 0xfd80 + 16·i), `0x2e1d0` (`PolicyBits`, B + 0x30, P + 0x630) and
+  `0x2e800` (`KeyPolicy`, B + 0xc8, P + 0x602). To do: the settings path `0x2e580` (ids 0x1000-
+  0x1fff, under 0x62c4; P at offsets from the table r2 + 0x1_1cb8, counters at B + 0xfe00 + id,
+  outside the key-area census) and 0x38 itself.
+- ASSUMED (the dispatcher's result depends on them): the other 35 distinct targets of the table (corpus 2026-12-06).
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
   0x6b and others (stores into the key area at 0x76_01ee_0000 through the pointers
   boot writes at r2 + 0x1_63c0..0x1_6660, §5.5: the census finds most of it written with no lock, an
@@ -735,6 +784,23 @@ doc/pcvr-design.md §10), and D.lo/D.hi wait for the monitor invariants.
 | 0x102_0001_6e60-0x6e9c (the license L and its nonce, r2 + 0x1_6e60, + 0x1_6e98) | 0x6e54 (0x4000) | every access is under 0x6e54: `0x30000` (new nonce), `0x30050` (lookup), 0x67 (`0x30170`) and 0x68 (`0x301c0`); `0x29610`'s `subi r6,r9,0x6e60` is r2 + 0x2_91a0, unrelated (census 2026-12-03). Added for 0x68. |
 | 0x102_0001_6720-6722, 0x102_0001_6724-6920 (T's flags and entries; its count 0x6722 is rely-only, below) | 0x6920 (0x80) | T is accessed only by 0x71 (`0x2be60`) and its helpers `0x2bb48`, `0x2bb98`, `0x2bbe8`, `0x2bc48`, `0x2bca8` (only 0x71 calls them), all under 0x6920, and read by `0x2a740` from `0x2a7d0`, which holds 0x6920 from `0x2a81c` (census 2026-12-03). Added for 0x71. |
 | 0x102_0001_0338-0x0340, 0x102_0001_0348-0x0350 (the A words of the two user contexts) | 0x62c0 (0x1) | the PTE/context census (2026-12-03, every access to r2 + 0x1_0130..0x1_0350, by an r2-offset scan and the two accessors `0x5d8`/`0x5ec`): written only by 0x1f (`0x31e58`, `0x31e64`) and 0x20 (`0x31ed8`, `0x31edc`), both under 0x62c0; read without the lock by the user-mode refill (`0x1390`). The roots and SLB tables beside them are value-checked (JR, JS). Added 2026-12-03 for 0x1f, 0x20. |
+
+Hashed scratch windows (2026-12-06, for 0x37): RA [0x1ww_0004_0000, 0x1ww_2000_0000) for ww =
+0x74, 0x78, 0x7c, as `OwnedCell`s of 0x6a98 (0x400), 0x6610 (0x10) and 0x65e0 (0x8) respectively
+(`HWinHeld`). Evidence (census 2026-12-06, every `bl`, `bla`, `b` and `ba` to the routine: far
+code calls near routines by absolute branches): a selector-1 EA with a run-time whitening is
+formed only by `0x33d8` (the one `lis 0x80` / `ori 0x1` / `rldicr 0x28` sequence in the image;
+`0x34b8` only checks one), whose eight callers pass r5 = 0x3a (whitening 0x74: 0x30 at `0x76c8`,
+0x37 at `0x5008`, `0x3c50` at `0x3cc0`, `0x293e0` at `0x29478` and 0x72 at `0x307a4`, each after
+acquiring 0x6a98), 0x3c (0x78: 0x41 at `0x5c20`, after 0x6610), 0x3e (0x7c: 0x42 at `0x5ff0`,
+after 0x65e0) and 0x3d (0x7a: 0x14 at `0x2a2cc`, under the paging lock 0x6920; not yet an owned
+window: added with 0x14). No HV data lives at these whitenings (the
+persistent ones are 0x02, 0x62, 0x64, 0x68, 0x76). While a handler holds the lock, nobody else
+writes its window: 0x37's vault cannot be changed between its copy and its seal, nor 0x42's code
+between its signature check and its call (`0x61e8`). The window's physical addresses are the
+kernel's and may be those of HV data at other whitenings; in the model these are other locations
+(the pathways are incoherent), physically the line's checksum no longer matches the HV's own view,
+a lockup at worst (as FINDINGS D14 notes for the crypted views).
 
 Rely-only cells (2026-12-04, for 0x71): T's count, RA [0x102_0001_6722, +2), is in `OwnedR` for
 0x6920 (0x80) by the T census above; its stores are value-checked (JT, §4.9), so it is not an

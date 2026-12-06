@@ -1,0 +1,68 @@
+# PENDING: DvdNext needs owned-cell facts carried across environment steps (the count at
+# D + 0x151 below D + 0x23, compared before the loop and reloaded in 0x25210): the mechanism the
+# paging invariant also needs (doc/paging-design.md). H2b verified (73) against DvdNext's contract.
+
+# 0x27778: picks the next LBA index of the DVD state D = r2 + 0x1_6ba0 (under 0x6e50). If the
+# counters at D + 0x154/0x155 are zero: the index field of D + 0x150 and the count of D + 0x151
+# updated, 0. Otherwise, while the count (D + 0x151 >> 3) is below D + 0x23: 0x25210 (inlined)
+# swaps the byte at D + 0x158 + (random % (D + 0x23 - count)) with the one at D + 0x158 + (D + 0x23
+# - count - 1) (RngD into its frame), the count incremented, and the entry D + 0x26 + 12 * index
+# checked against the counters (one decremented, 0). Else 0xc8000084. Every store is at D + 0x150
+# .. D + 0x256, cells of 0x6e50: the swap's index is below D + 0x23 - count, at most 0xff, by the
+# loop's condition.
+routine DvdNext @ 0x27778
+  range 0x27778 0x278e0
+  range 0x278e4 0x27920
+  inline 0x25210 0x25294 0x27810
+  calls RngD
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x400 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_6e50)) != 0 && own & LockBit(RealAddr(r2 + 0x1_6a90)) == 0
+  frame    0xd0   # its frame (0x60) and the inlined 0x25210's (0x70)
+  hole     RealAddr(r1 - 0x140), 0x140
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InStack, InR, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, OwnedCell
+loop 0x2780c
+  invariant r1 == r1_0 - 0x60 && r31 == r2_0 + 0x1_6ba0
+  invariant (Load(mem, 0x102_0001_6cf1, 1) >> 3) < Load(mem, 0x102_0001_6bc3, 1)
+
+# 0x2b (HvxDvdAuthGetAuthPage): stub 0xb1c0 (K = 0x88) -> far 0x27cf0. DvdAcquire(3) (else
+# 0xc8000086); DvdNext; if nonzero, result 8 recorded (10 words, D8). Else a 0x22-byte page built in
+# its frame (header bytes, the entry D + 0x26 + 12 * index, 16 bytes of D + 0x12 encrypted in place
+# with AES-CBC under r2 + 0x1_0020, IV D + 0x12), KBuf(r3, 0x22), memcpy to the kernel's buffer.
+# DvdRelease(result, 4).
+routine H2b @ 0xb1c0
+  range 0xb1c0 0xb1c4
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x27cf0 0x27ed8
+  implements Handler
+  calls DvdAcquire DvdNext AesKeyD AesCbcS KBuf Memcpy DvdRelease Check204
+  stops 0x218
+  jumps 0x7d4 0x27cf0
+  frame 0x240
+  buffer -0x1f0 0x1d0   # r1 + 0x50 .. r1 + 0x220: the page, the result words, the AES context, the IV
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf08), 4) == 0x27cf0; }
+  hint 0x27d94 FrameStore(h1, 0x4_0002_7d94, own, r1_0, 0x240, r9, 4);
+  hint 0x27da0 FrameStore(h1, 0x4_0002_7da0, own, r1_0, 0x240, r9, 2);
+  hint 0x27e38 FrameStore(h1, 0x4_0002_7e38, own, r1_0, 0x240, r9, 1);
+  hint 0x27e5c FrameStore(h1, 0x4_0002_7e5c, own, r1_0, 0x240, r10, 1);
+  hint 0x27ea8 { reveal RangeFree(); FreeBuf(h1, own, r3, 0x22); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext
+loop 0x27d6c   # the 10 result words (8)
+  invariant r1 == r1_0 - 0x240 && 1 <= CTR && CTR <= 0xa
+  invariant r11 == r1_0 - 0x1c0 + 4 * (0xa - CTR) && r10 == r2_0 + 0x1_6e28 + 4 * (0xa - CTR)
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50))
+loop 0x27d94   # the page's first 0x20 bytes cleared
+  invariant r1 == r1_0 - 0x240 && 1 <= CTR && CTR <= 8 && r8 == 0 && r9 == r1_0 - 0x1f0 + 4 * (8 - CTR)
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50))
+loop 0x27e30   # D + 0x12 to the page + 0x12
+  invariant r1 == r1_0 - 0x240 && 1 <= CTR && CTR <= 0x10 && r11 == r2_0 + 0x1_6ba0
+  invariant r10 + CTR == r2_0 + 0x1_6bc2 && r9 + CTR == r1_0 - 0x1de + 0x10
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50))
+loop 0x27e54   # D + 0x12 to the IV
+  invariant r1 == r1_0 - 0x240 && 1 <= CTR && CTR <= 0x10
+  invariant r11 + CTR == r2_0 + 0x1_6bc2 && r10 + CTR == r1_0 - 0x30 + 0x10
+  ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50))
+

@@ -124,7 +124,17 @@ and zeroes PTE[57c(start)] through PTE[57c(end)] inclusive (`0x2b6a8`, `ble` at 
 a chain or state check. So every sweep also zeroes the first PTE after the range, and end =
 0x8e00_0000 zeroes PTE[0xe00], outside the allocator's window: a boot entry (reset code `0x19ac`).
 Verified 2026-12-03. J holds (0 is an invalid PTE). Open: the effect (what uses EA 0x8e00_0000;
-breaking a neighbouring allocation's chain; it also lets 0x49 cross 0xe00, D11).
+it also lets 0x49 cross 0xe00, D11).
+Breaking a chain (verified 2026-12-06): a sweep from inside an allocation to past its end zeroes
+its last cell and leaves its first part open (first flag, no last flag after it: JZ′ and JW of
+SPEC §4.4 broken). The chain walks then run past the zeroed cells: 0x1c (`0x29f1c`-`0x29f38`)
+from a cell with the first flag sets the low nibble of each cell to 7 until it meets a cell with
+the last flag (0x20), with no index bound, and 0x1d's walk (`0x29fe8`-`0x2a060`) zeroes cells and
+clears PPT bits likewise. If no later cell has the last flag (e.g. after the images of segment 9
+are unmapped), the walk leaves the table at RA 0x168_01f5_8000 and rewrites the low nibbles of
+the HV data that follows it (the NIB table, base + 0x8000) until a word with bit 0x20: stores to
+HV-private memory the kernel can cause (G3). Not checked: which later cells can be left without a
+last flag in practice, and what the rewritten NIB nibbles control.
 
 ## D11: HvxEncryptedAllocationReserve does not bound EA + size or PA + size
 0x49 (`0x2b178`) checks the start EA in [0x8c00_0000, 0x8dff_ffff], the PA in [0x40000,
@@ -219,9 +229,11 @@ the seal's MAC (`0x3708`) yields a valid blob of chosen content, then D12 at the
 D13, but with no once-per-boot limit: 0x50 can be repeated without bound. Both need only a race of
 the kernel's own two threads against one 0x50 and a guess of 10 bits. The same buffer handling (`0x3280`/`0x3358`)
 serves 0x36, 0x4f, 0x55 and 0x56; it accepts any PA in [0x4_0000, 0x2000_0000), also PAs of hashed
-HV data (reported, not checked: a sealed write-back over them). The proofs of 0x3280/0x3358
-(`KPage`, `KPageOut`) take the view as free memory (A3: crypted memory is never secret), so they
-cannot see this; G3/G4 hold, the leak is of confidentiality.
+HV data (reported, not checked: a sealed write-back over them). The hashed views of `0x33d8` (0x30,
+0x37, 0x41, 0x42) accept the same PAs; the kernel cannot read them (I1), and at another HV whitening
+of the same PA they break only the line's checksum (SPEC §5.5, 2026-12-06). The proofs of
+0x3280/0x3358 (`KPage`, `KPageOut`) take the view as free memory (A3: crypted memory is never
+secret), so they cannot see this; G3/G4 hold, the leak is of confidentiality.
 
 ## D15: the security-settings blob: chosen content sealed (0x55/0x56 race), and replay
 S = B + 0xf800 (0x400 bytes): +0x18 valid, +0x19 update sequence, +0x1c/+0x1e DVD table versions,
@@ -373,6 +385,40 @@ proofs (2026-12-03, `specs/imgkey.pcvs`; footprint census of `0x23330` and `0x20
   buffered count plus the low word of the length reaches 2^32 (census). In `0x23330` that needs
   the first length near 2^32 and a second length. Its two callers pass 0 as the second length
   (`0x29a68`; `0x26b10`, whose first is 0x4cb), and the contract's requirement excludes it.
+
+## D23 (G3; expected effect a lockup): 0x75 loads the DVD table F with no lock; a race moves
+## its in-place decrypt out of F
+F is 0x4000 bytes of hashed HV memory at 0x64_01f1_c000: its pointer at r2 + 0x1_62e0 is written
+once, by the init routine `0x2e120` (`0x2e178`, from `0x298`'s 0x64_01f1_0000 + 0xc000; every
+access to the offset in the image, 2026-12-06). Verified by reading (2026-12-06):
+- **The load.** 0x75 (`0x267b8`, HvxDvdAuthFcrt) with r3 = 0 runs `0x26420`: unless EA 0x30 has
+  0x0100_0000 set and 0x4 clear (`0x26430`-`0x26458`), it copies the kernel's 0x4000 bytes into F
+  (memcpy `0x2647c`), HMACs (`0x23060`, key EA 0x20) F's header [F + 0x100, + 0x40) and checks an
+  RSA signature over that (`0x38d8`, signature at F). Then it loads k = F + 0x11c (`0x26540`) and
+  AES-CBC-decrypts F + k in place, (0x4000 − k) mod 2^32 bytes rounded down to 16 (`0x26594`, key
+  EA 0x20, IV F + 0x100), digests the result (`0x22db8`) against F + 0x12c and on a match marks F
+  loaded (F[0] = 1). Either way it sets 0x0100_0000 (Flags, `0x26520`), which closes the gate.
+- **No lock.** Neither 0x75's chain nor 0x74's (`0x26278`, which reads F through `0x25fb0` and
+  `0x26098`) takes any lock but the RNG's and Flags' own (recursive callee census of `0x267b8`
+  and `0x26278`). Two threads that both pass the gate (the first load; or every load while EA 0x30
+  has 0x4) share F. Thread A copies a genuinely signed table and passes the signature check; thread
+  B then copies its own bytes over F; A loads B's k at `0x26540` and decrypts in place at F + k.
+- **The write.** k is a 32-bit word, so F + k reaches anywhere in [F, F + 2^32): through whitening
+  0x64 the pages above F's end (0x1f2_0000 up), and through 0x65 (the carry) those below. k =
+  0xffff_f000, for instance, writes 0x5000 bytes from 0x65_01f1_b000: the 0x64 region's own pages,
+  through the wrong whitening. The bytes are a decryption under the HV key at EA 0x20, so they are
+  not chosen. No live HV data was found at the matching whitening (0x64's region ends at F's end),
+  so the expected effect is an integrity failure at the owner's next read of a page written
+  through the other whitening, a lockup (SPEC §5.5, incoherent pathways); under G3 it is a
+  kernel-caused HV write regardless. A k just above 0x4000 makes the length nearly 2^32:
+  the decrypt runs on until it faults.
+- **Also.** B can instead change the body after A's digest check (`0x265cc`): F is then marked
+  loaded with the kernel's contents, which 0x74 copies out by index (`0x26050`). And 0x74 reads F
+  while a load is in progress, with F + 0x11c and F + 0x118 (its index bound) the kernel's: 16
+  bytes from F + k + 32·i go into 0x74's copy of the kernel's buffer, which it copies back
+  (`0x263e4`), so from outside F (no HV secret identified there).
+- **In the proofs.** 0x75's spec is expected to FAIL at the memcpy into F and at the decrypt (free
+  stores to hashed HV memory with no lock, SPEC §5.5); not yet written.
 
 ## Decisions (user)
 - JP and JH stay invariants; D2 and D4 are their known violations.

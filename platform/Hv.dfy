@@ -97,7 +97,20 @@ predicate OwnedCell(o: bv16, a: bv64) {
   (o & 0x20 != 0 && ((0x100_0000_0030 <= a && a < 0x100_0000_0034) || (0x164_01f1_8610 <= a && a < 0x164_01f1_8614))) ||
   // the A words of the two user contexts (r2 + 0x1_0338/0x1_0348, 8 bytes each, after the roots),
   // written only by 0x1f and 0x20 under 0x62c0 (SPEC §5.5)
-  (o & 0x1 != 0 && (InR(a, 0x102_0001_0338, 0x102_0001_0340) || InR(a, 0x102_0001_0348, 0x102_0001_0350)))
+  (o & 0x1 != 0 && (InR(a, 0x102_0001_0338, 0x102_0001_0340) || InR(a, 0x102_0001_0348, 0x102_0001_0350))) ||
+  // the hashed scratch windows of 0x33d8 (HPage: selector 1, whitening 0x74, 0x78, 0x7c, physical
+  // addresses [0x4_0000, 0x2000_0000)), each under the one lock all its users hold (SPEC §5.5)
+  OwnedWin(o, a)
+}
+// opaque: refuting a store elsewhere then never unfolds it (H63's expected failure at 0x2de40 timed
+// out with the clause inline, 2026-12-06); HViewStore reveals it
+opaque predicate OwnedWin(o: bv16, a: bv64) {
+  HWinHeld(o, a >> 32) && InR(a & 0xffff_ffff, 0x4_0000, 0x2000_0000)
+}
+// a hashed scratch window (RA bits 63:32) whose lock o holds: 0x74 under 0x6a98 (0x30, 0x37 and
+// 0x3c50), 0x78 under 0x6610 (0x41), 0x7c under 0x65e0 (0x42); no other code forms these RAs
+predicate HWinHeld(o: bv16, x: bv64) {
+  (x == 0x174 && o & 0x400 != 0) || (x == 0x178 && o & 0x10 != 0) || (x == 0x17c && o & 0x8 != 0)
 }
 // an interval of owned cells [lo, lo + n), for stores by a callee given the range (`writes`):
 // each byte is an OwnedCell (proved by RangeStoreOwned), so the list may only be smaller than OwnedCell's
@@ -193,7 +206,7 @@ predicate VByte(b: bv64) {
 // the guarantee's plain cells are none of them
 lemma StoreTNotV(h1: bv64, pc: bv64, o: bv16, b: bv64)
   requires ValidH1(h1) && StoreT(h1, pc, o, b) ensures !VByte(b)
-{}
+{ reveal OwnedWin(); }
 // nor are they stable, boot or stack cells
 lemma VByteHole(h1: bv64, lo: bv64, len: bv64, b: bv64)
   requires ValidH1(h1) && VByte(b) ensures InHole(h1, lo, len, b) && !StackR(h1, b)
@@ -719,7 +732,7 @@ lemma {:isolate_assertions} RangeStoreFree(h1: bv64, d: bv64, n: bv64, ea: bv64,
 predicate RangeOwnedE(own: bv16, d: bv64, n: bv64) {
   d <= 0x100_0000_0000 && n <= 0x100_0000_0000 - d && OwnedRange(own, RealAddr(d), n)
 }
-predicate RangeOK(h1: bv64, own: bv16, d: bv64, n: bv64) { RangeFree(h1, d, n) || RangeOwnedE(own, d, n) }
+predicate RangeOK(h1: bv64, own: bv16, d: bv64, n: bv64) { RangeFree(h1, d, n) || RangeOwnedE(own, d, n) || HViewOwned(own, d, n) }
 // a crypted view of a kernel buffer (0x3280): EA bits 63:40 = 0x80_0003 (HRMOR bypass, selector 3),
 // bits 39:30 the whitening, bits 29:0 the physical address, the n bytes from it below 0x2000_0000
 predicate CView(d: bv64, n: bv64) { d >> 40 == 0x80_0003 && n <= 0x2000_0000 && (d & 0x3fff_ffff) + n <= 0x2000_0000 }
@@ -804,6 +817,8 @@ lemma BufSub(h1: bv64, own: bv16, d: bv64, n: bv64, k: bv64, m: bv64)
   hide RangeOwnedE, RealAddr;
   if RangeOwnedE(own, d, n) {
     OwnedSub(own, d, n, k, m);
+  } else if HViewOwned(own, d, n) {
+    HViewSub(own, d, n, k, m);
   } else {
     FreeSub(h1, d, n, k, m);
   }
@@ -864,7 +879,50 @@ lemma RawBuf(h1: bv64, own: bv16, d: bv64, n: bv64, p: bv64)
 // a range an assumed routine (A11) may write: free memory below real address 2^40 (never this
 // thread's stack) or crypted (selector 3, never HV-private: SPEC A3), or cells of a held lock
 predicate BufOK(h1: bv64, own: bv16, d: bv64, n: bv64) {
-  (RangeFree(h1, d, n) && (RealAddr(d) + n <= 0x100_0000_0000 || RealAddr(d) >> 40 == 3)) || RangeOwnedE(own, d, n)
+  (RangeFree(h1, d, n) && (RealAddr(d) + n <= 0x100_0000_0000 || RealAddr(d) >> 40 == 3)) || RangeOwnedE(own, d, n) ||
+  HViewOwned(own, d, n)
+}
+// a range of a hashed view (HRMOR bypass, selector 1) as 0x33d8 forms it, in a window whose lock
+// is held (HWinHeld): its cells are OwnedCell
+opaque predicate HViewOwned(own: bv16, d: bv64, n: bv64) {
+  d >> 40 == 0x80_0001 && HWinHeld(own, (d >> 32) & 0x3ff) &&
+  0x4_0000 <= d & 0xffff_ffff && d & 0xffff_ffff <= 0x2000_0000 && n <= 0x2000_0000 - (d & 0xffff_ffff)
+}
+lemma HViewIntro(h1: bv64, own: bv16, d: bv64, n: bv64)
+  requires d >> 40 == 0x80_0001 && HWinHeld(own, (d >> 32) & 0x3ff)
+  requires 0x4_0000 <= d & 0xffff_ffff && d & 0xffff_ffff <= 0x2000_0000 && n <= 0x2000_0000 - (d & 0xffff_ffff)
+  ensures HViewOwned(own, d, n) && BufOK(h1, own, d, n)
+{ reveal HViewOwned(); }
+lemma HViewBuf(h1: bv64, own: bv16, d: bv64, n: bv64)
+  requires HViewOwned(own, d, n)
+  ensures BufOK(h1, own, d, n) && RangeOK(h1, own, d, n)
+  ensures 0x174_0004_0000 <= RealAddr(d) && RealAddr(d) + n <= 0x17d_0000_0000   // off every stack
+{ reveal HViewOwned(); }
+lemma HViewSub(own: bv16, d: bv64, n: bv64, k: bv64, m: bv64)
+  requires HViewOwned(own, d, n) && k <= n && m <= n - k
+  ensures HViewOwned(own, d + k, m)
+{ reveal HViewOwned(); }
+// a store into an owned hashed view
+// (outside every stack, so for any lo, len)
+lemma {:isolate_assertions} HViewStore(h1: bv64, d: bv64, n: bv64, ea: bv64, sz: bv64, pc: bv64, own: bv16, lo0: bv64, len: bv64)
+  requires ValidH1(h1) && HViewOwned(own, d, n) && ea - d < n && sz <= n - (ea - d)
+  ensures StoreOK(h1, pc, own, lo0, len, RealAddr(ea), sz)
+  ensures 0x174_0000_0000 <= RealAddr(ea) && RealAddr(ea) + sz <= 0x17d_0000_0000   // off every stack
+{
+  reveal StoreOK(); reveal HViewOwned(); reveal OwnedWin();
+  var lo := RealAddr(d); var x := RealAddr(ea);
+  assert lo == d & 0x3ff_ffff_ffff;
+  assert x == lo + (ea - d);
+  forall b: bv64 | b - x < sz
+    ensures InHole(h1, lo0, len, b) && StoreT(h1, pc, own, b)
+  {
+    var j := (ea - d) + (b - x);
+    AddLt(ea - d, b - x, n, sz);
+    assert b == lo + j;
+    assert b >> 32 == lo >> 32;
+    assert OwnedCell(own, b);
+    assert !StackR(h1, b);
+  }
 }
 lemma {:isolate_assertions} RangeStoreOwned(h1: bv64, d: bv64, n: bv64, ea: bv64, sz: bv64, pc: bv64, own: bv16)
   requires ValidH1(h1) && RangeOwnedE(own, d, n) && ea - d < n && sz <= n - (ea - d)
@@ -890,7 +948,8 @@ lemma RangeStore(h1: bv64, d: bv64, n: bv64, ea: bv64, sz: bv64, pc: bv64, own: 
   ensures StoreOK(h1, pc, own, RealAddr(d), n, RealAddr(ea), sz)
 {
   if RangeFree(h1, d, n) { RangeStoreFree(h1, d, n, ea, sz, pc, own); }
-  else { RangeStoreOwned(h1, d, n, ea, sz, pc, own); }
+  else if RangeOwnedE(own, d, n) { RangeStoreOwned(h1, d, n, ea, sz, pc, own); }
+  else { HViewStore(h1, d, n, ea, sz, pc, own, RealAddr(d), n); }
 }
 
 // the acquire's stwcx. (0x1bc) and the release's stw (0x1e8) to an aligned lock word: allowed,
@@ -906,7 +965,7 @@ lemma LockStore(h1: bv64, pc: bv64, own: bv16, ea: bv64)
 
 // a store inside a routine's stack frame [top - F, top) below its entry r1 = top
 lemma FrameStore(h1: bv64, pc: bv64, own: bv16, top: bv64, F: bv64, ea: bv64, sz: bv64)
-  requires ValidH1(h1) && F <= 0x1000 && 0x200 + F <= top - h1 && top - h1 <= 0x1f00
+  requires ValidH1(h1) && F <= 0x1d00 && 0x200 + F <= top - h1 && top - h1 <= 0x1f00
   requires ea - (top - F) < F && sz <= F - (ea - (top - F))
   ensures StoreOK(h1, pc, own, RealAddr(top - F), F, RealAddr(ea), sz)
 {

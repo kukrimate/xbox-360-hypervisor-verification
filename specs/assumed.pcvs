@@ -307,6 +307,18 @@ contract HmacShaG @ 0xb458
   hole     RealAddr(r1 - 0x4c0), 0x4c0
   hole2    RealAddr(r1 + 0x60), 0x10
 
+# 0xb458 as HmacShaF with the window [r1 + 0x170, r1 + 0x180): for 0x41, whose two key MACs go to
+# its frame at r1 + 0x170 (its third MAC goes into its hashed view, BufOK).
+contract HmacShaS @ 0xb458
+  stackargs 0x50 0x10
+  reads    r1 r3 r4 r5 r6 r7 r8 r9 r10 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires Load(mem, RealAddr(r1 + 0x5c), 4) == 0 || (var o := Load(mem, RealAddr(r1 + 0x50), 8); var n := if Load(mem, RealAddr(r1 + 0x5c), 4) < 0x14 then Load(mem, RealAddr(r1 + 0x5c), 4) else 0x14; BufOK(h1, own, o, n) || (0x170 <= o - r1 && o - r1 <= 0x180 - n))
+  requires 0x6c0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x4c0), 0x4c0
+  hole2    RealAddr(r1 + 0x170), 0x10
+
 # 0xb3c0 (far stub, li r11,0x188; b 0x77c -> far 0x21240): copies r5 doublewords from r3 to r4,
 # each byte-reversed (two stwbrx). Read 2026-12-03 (RSA footprint census): a leaf, no stack, stores
 # only [r4, r4 + 8 r5); CTR = r5 (all 64 bits), so r5 is bounded. The destination in the caller's
@@ -468,3 +480,164 @@ contract Rsa2048 @ 0x20680
   saves    r1 LR
   requires 0x900 <= r1 - h1 && r1 - h1 <= 0x1f00
   hole     RealAddr(r1 - 0x700), 0x700
+
+# HMAC-SHA-1 in three calls through far stubs (read 2026-12-06), for 0x39's key 0x44 (KeyHmac):
+# init 0xb468 (-> 0x22e98: key (r4, r5 bytes, at most 0x40 used), context [r3, r3 + 0xb0): the inner
+# and outer SHA-1 contexts; its frame 0x110 with the two pads, memset and memcpy into them, then
+# 0x22bd0 twice: 0x110 + 0x270 below r1), update 0xb470 (-> 0x23008, `b 0x22bd0`: as ShaUpd, on
+# the inner context [r3, r3 + 0x58)) and final 0xb460 (-> 0x23010: frame 0x80; 0x22cf0 on the inner
+# context with no output, 0x22bd0 and 0x22cf0 on the outer one, min(r5, 0x14) MAC bytes to r4:
+# 0x80 + 0x280 below r1). Context and MAC in the caller's frame. Assumed (A11).
+contract HmacInit @ 0xb468
+  reads    r1 r2 r3 r4 r5 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r3 - r1 <= 0x400 - 0xb0
+  requires 0x580 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x380), 0x380 + (r3 - r1) + 0xb0
+
+contract HmacUpd @ 0xb470
+  reads    r1 r3 r4 r5 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r3 - r1 <= 0x400 - 0xb0
+  requires 0x470 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x270), 0x270 + (r3 - r1) + 0x58
+
+contract HmacFin @ 0xb460
+  reads    r1 r3 r4 r5 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r3 - r1 <= 0x400 - 0xb0 && r4 - r1 <= 0x400 - 0x14
+  requires 0x500 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x300), 0x300 + (r3 - r1) + 0xb0
+  hole2    RealAddr(r4), 0x14
+
+# 0xb3a8 (far stub, li r11,0x17c -> far 0x203a8): PKCS#1 v1.5 signature-style padding of a 20-byte
+# digest r3 into [r5, r5 + r6): memset(r5, 0xff, low32(r6)); then, for r6 in [0x27, 0x200], the
+# bytes r6 - 1 (0) and r6 - 2 (1), the digest reversed into [r5, r5 + 0x14), and by r4 (0: 16 bytes
+# from r2 + 0x1_4f70, 1: 14 bytes from r2 + 0x1_4f80, else one 0 byte) at r5 + 0x14. Read
+# 2026-12-06: frame 0x80 (memset, memcpy: its red zone), no other store. Assumed (A11).
+contract Pkcs1Pad @ 0xb3a8
+  reads    r1 r2 r3 r4 r5 r6 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r6 <= 0x200 && r5 - r1 <= 0x400 - r6
+  requires 0x288 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x88), 0x88
+  hole2    RealAddr(r5), r6
+  stack2
+
+# 0xb440 (far stub, li r11,0x1c8 -> far 0x23918): OAEP-style encoding of the message (r3, r4 bytes)
+# into [r5, r5 + r6) with the 20-byte seed r8 and label hash r7 (0: r2 + 0x1_5fb0); returns 0 if
+# r6 < 0x2a or r4 > r6 - 0x2a, before any store. Read 2026-12-06: stores 0 at r5, the seed at r5 + 1,
+# the hash at r5 + 0x15, zeros from r5 + 0x29, 1 and the message up to r5 + r6, then two MGF1 masks
+# (0x23830: frame 0x110, SHA-1 0x226f0/0x22bd0/0x22cf0 below it, XOR over [r5 + 0x15, r5 + r6) and
+# [r5 + 1, r5 + 0x15)): its frame 0xa0 + 0x110 + 0x280 below r1. Assumed (A11).
+contract OaepEnc @ 0xb440
+  reads    r1 r2 r3 r4 r5 r6 r7 r8 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r6 <= 0x200 && r5 - r1 <= 0x400 - r6
+  requires 0x630 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x430), 0x430
+  hole2    RealAddr(r5), r6
+  stack2
+
+# 0xb498 (far stub, li r11,0x1f4 -> far 0x23b10): reverses the bytes of [r3, r3 + low32(r4)) in
+# place (low32(r4) / 2 swaps). Read 2026-12-06: a leaf, no stack, no other store. Assumed (A11).
+contract ByteRev @ 0xb498
+  reads    r1 r3 r4 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r4 <= 0x200 && r3 - r1 <= 0x400 - r4
+  hole     0, 0
+  hole2    RealAddr(r3), r4
+  stack2
+
+# 0xb450 (far stub, li r11,0x1d0 -> far 0x226c8): r3 := the number of set bits of r3. Read
+# 2026-12-06: a leaf, no stack, no store. Assumed (A11).
+contract Popcnt @ 0xb450
+  reads    r3 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    LR
+  hole     0, 0
+
+# 0xb4d8 as Sha with two holes: its stack below r1 and the digest [r9, r9 + r10) in a frame above
+# the caller's (0x39's key 0x45, FuseDig, whose own frame lies between them).
+contract ShaS @ 0xb4d8
+  reads    r1 r3 r4 r5 r6 r7 r8 r9 r10 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r10 <= 0x14 && r9 - r1 <= 0x400 - r10
+  requires 0x600 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x400), 0x400
+  hole2    RealAddr(r9), r10
+  stack2
+
+# 0x23620 (far code, called directly by 0x27's 0x24f60): copies 16 bytes from r4 and from r5 into
+# its frame (0xa0), then 0x23538 (frame 0x1f0): 16 bytes from r3 to r6, then 0x80 times: both
+# frame blocks shifted left one bit, the AES key schedule of r6's block (0x23e70, a leaf: 0x80 of
+# red zone) in 0x23538's frame, that key encrypting the first block into r6 (0x2402c, a leaf: 0x90).
+# Read 2026-12-06: no other store; its stack 0xa0 + 0x1f0 + 0x90 below r1. Output: the caller's
+# frame or BufOK memory (as AesBlockD). Assumed (A11).
+contract DvdMac @ 0x23620
+  keepst   # A11: writes only its holes: the stack, and r6 in the stack or BufOK
+  reads    r1 r2 r3 r4 r5 r6 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires BufOK(h1, own, r6, 0x10) || r6 - r1 <= 0x400 - 0x10
+  requires 0x520 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x320), 0x320
+  hole2    RealAddr(r6), if r6 - r1 <= 0x400 - 0x10 then 0x10 else 0
+
+# 0x20300 (far code, called directly by 0x24f60): a hash of low32(r5) / 16 blocks at r4 from the
+# 16-byte value at r3 (AES Davies-Meyer: each block's key schedule 0x23e70, the state encrypted
+# 0x2402c and XORed), 16 bytes to r6. Read 2026-12-06: its frame 0x200 holds the state and the key
+# schedule; the result stored only at r6; its stack 0x200 + 0x90 below r1. Assumed (A11).
+contract DvdHash @ 0x20300
+  reads    r1 r2 r3 r4 r5 r6 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r6 - r1 <= 0x400 - 0x10
+  requires 0x490 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x290), 0x290
+  hole2    RealAddr(r6), 0x10
+  stack2
+
+# 0x20128 as AesCbcD with its output and IV both in the caller's frame (0x2b's in-place block,
+# r1 + 0x52 with the IV at r1 + 0x210; 0x28's output r1 + 0x1c0 with the IV at r1 + 0x1b0): one
+# hole from the lower of the two through the end of the higher. Assumed (A11).
+contract AesCbcS @ 0x20128
+  reads    r1 r3 r4 r5 r6 r7 r8 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires r6 - r1 <= 0x200 && r7 - r1 <= 0x3f0 && r5 & 0xffff_fff0 <= 0x200
+  requires 0x350 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x150), 0x150
+  hole2    RealAddr(if r6 - r1 < r7 - r1 then r6 else r7), (if (r6 - r1) + (r5 & 0xffff_fff0) < (r7 - r1) + 0x10 then (r7 - r1) + 0x10 else (r6 - r1) + (r5 & 0xffff_fff0)) - (if r6 - r1 < r7 - r1 then r6 - r1 else r7 - r1)
+  stack2
+
+# 0xb370 as AesCbc with its output a BufOK range (an owned hashed view: 0x38's key 0x46 decrypts
+# its view in place) and its IV in the caller's frame (a second hole). Assumed (A11).
+contract AesCbcV @ 0xb370
+  reads    r1 r3 r4 r5 r6 r7 r8 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires BufOK(h1, own, r6, r5 & 0xffff_fff0)
+  requires r7 - r1 <= 0x400 - 0x10
+  requires 0x350 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x150), 0x150
+  hole2    RealAddr(r7), 0x10
+
+# 0xb458 as HmacShaS with the window [r1 + 0x1d0, r1 + 0x1e4): 0x38's key 0x46, whose MAC goes to
+# its frame at r1 + 0x1d0.
+contract HmacShaT @ 0xb458
+  stackargs 0x50 0x10
+  reads    r1 r3 r4 r5 r6 r7 r8 r9 r10 LR
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so
+  saves    r1 LR
+  requires Load(mem, RealAddr(r1 + 0x5c), 4) == 0 || (var o := Load(mem, RealAddr(r1 + 0x50), 8); var n := if Load(mem, RealAddr(r1 + 0x5c), 4) < 0x14 then Load(mem, RealAddr(r1 + 0x5c), 4) else 0x14; BufOK(h1, own, o, n) || (0x1d0 <= o - r1 && o - r1 <= 0x1e4 - n))
+  requires 0x6c0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  hole     RealAddr(r1 - 0x4c0), 0x4c0
+  hole2    RealAddr(r1 + 0x1d0), 0x14
