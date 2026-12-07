@@ -44,3 +44,24 @@ PolicyBits 0x40002e20c FINDINGS D9: the policy bits to B + 0x30 with no lock
 PolicyBits 0x40002e214 FINDINGS D17: the policy bits to P + 0x630 with no lock
 KeyPolicy 0x40002e84c FINDINGS D9: B + 0xc8 from 0x38's checked view with no lock
 KeyPolicy 0x40002e86c FINDINGS D17: P + 0x602 from 0x38's checked view without 0x62c4
+MirrorD 0x40002e2e0 FINDINGS D17: P + 0x604 (Mirror called directly by 0x2e580), also written without 0x62c4
+Settings 0x40002e6cc FINDINGS D17: P + 0x602 (id 3) under 0x62c4, also written without it by 0x2e800
+H38 0x7c6c FINDINGS D9: a key slot's byte (id 0) with no lock
+H38 0x7ca0 FINDINGS D9: memset of a key slot with no lock
+H38 0x7cac FINDINGS D9: a key slot's length with no lock
+H38 0x7cb4 FINDINGS D9: memcpy of the kernel's key into its slot with no lock
+H38 0x7d6c FINDINGS D9: memset of the derived keys B + 0xfd80 with no lock
+FLoad 0x40002647c FINDINGS D23: memcpy of the kernel's 0x4000 bytes into the DVD table F with no lock
+FLoad_c26480 0x400026510 FINDINGS D23: memset of F after a failed check, no lock
+FLoad_c26480 0x400026594 FINDINGS D23: AES-CBC decrypt in place at F + k (k = F + 0x11c), no lock
+FLoad_c26480 0x4000265e4 FINDINGS D23: memset of F's first 0x100 bytes, no lock
+FLoad_c26480 0x4000265f4 FINDINGS D23: clears F's IV (F + 0x100) with no lock
+FLoad_c26480 0x4000265f8 FINDINGS D23: clears F's IV (F + 0x100) with no lock
+FLoad_c26480 0x4000265fc FINDINGS D23: clears F's IV (F + 0x100) with no lock
+FLoad_c26480 0x400026600 FINDINGS D23: clears F's IV (F + 0x100) with no lock
+FLoad_c26480 0x400026604 FINDINGS D23: clears F's digest (F + 0x12c) with no lock
+FLoad_c26480 0x400026608 FINDINGS D23: clears F's digest (F + 0x12c) with no lock
+FLoad_c26480 0x40002660c FINDINGS D23: clears F's digest (F + 0x12c) with no lock
+FLoad_c26480 0x400026610 FINDINGS D23: clears F's digest (F + 0x12c) with no lock
+FLoad_c26480 0x400026614 FINDINGS D23: clears F's digest (F + 0x12c) with no lock
+FLoad_c26480 0x400026618 FINDINGS D23: F[0] := 1 (loaded) with no lock

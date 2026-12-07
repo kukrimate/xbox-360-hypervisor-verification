@@ -81,6 +81,7 @@ routine DvdNv1 @ 0x24e50
   frame    0x1e0
   buffer   -0x190 0x170   # the AES context (r1 + 0x50, 0x160) and the IV (r1 + 0x1b0)
   hole     RealAddr(r1 - 0x330), 0x330
+  isolate   # batched, the goal at 0x24ef4 ran out of resource in two corpus runs (2026-12-06)
   reveal   RealAddr, ValidH1, StackR, InR, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, InStack
   hint 0x24e7c { reveal RangeFree(); assert RangeOK(h1, own, r3, 0x32); }
   hint 0x24ea0 { BootKept(h1, RealAddr(r1_0 - 0x330), 0x330, mem_0, mem); reveal BootFacts(); }
@@ -206,3 +207,107 @@ loop 0x26954   # the IV r2 + 0x1_0030 to the frame
   invariant r1 == r1_0 - 0x210 && 1 <= CTR && CTR <= 0x10 && r30 >> 32 == 0x8000_0000 && r29 == r2_0 + 0x1_6e50
   invariant r10 + CTR == r2_0 + 0x1_0040 && r9 + CTR == r1_0 - 0x60 + 0x10
   ghost    own == own_0 | LockBit(RealAddr(r2_0 + 0x1_6e50))
+
+# ---- 0x75 (HvxDvdAuthFcrt): the DVD table F = 0x64_01f1_c000 (FINDINGS D23, D25) ----
+
+# 0x26420 (0x75 with r3 = 0, the load of F; F's pointer r2 + 0x1_62e0 a boot fact): unless EA 0x30
+# has 0x0100_0000 set and 0x4 clear, the kernel's 0x4000 bytes (r3, a KBuf view) copied into F
+# (memcpy), F's header [F + 0x100, + 0x40) HMACed (key EA 0x20) and RSA-checked (the image's key
+# r2 + 0x1_1318, or r2 + 0x1_0ad8 by F + 0x110's top bit) against its signature at F; on success
+# k = F + 0x11c, F + k decrypted in place ((0x4000 - k) mod 2^32 bytes, AES-CBC, key EA 0x20, IV
+# F + 0x100), its SHA-1 compared with F + 0x12c, and on a match F[0, 0x100) zeroed, the IV and
+# digest cleared and F[0] := 1; otherwise F zeroed and the flag 0x8; either way the flag
+# 0x0100_0000 (Flags). F is hashed HV memory that no lock protects: expected to FAIL exactly at
+# its writes into F (FINDINGS D23; SPEC §5.5): 0x2647c, 0x26510, 0x26594, 0x265e4 and the ten
+# header stores 0x265f4-0x26618.
+routine FLoad @ 0x26420
+  range 0x26420 0x2661c
+  range 0xa854 0xa870
+  inline 0xa804 0xa81c 0x26428
+  calls Memcpy HmacShaU RsaVerify Memset Flags Check204 AesKeyD AesCbcD ShaD Cmp
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r27 r28 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x15b0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & (LockBit(RealAddr(r2 + 0x1_6978)) | LockBit(RealAddr(r2 + 0x1_665c))) == 0
+  requires BootFacts(mem)
+  frame    0x230
+  isolate   # each expected failure a definite error (batched, 0x2660c timed out)
+  buffer   -0x1e0 0x1a0   # r1 + 0x50: HmacShaU's arguments, the AES context (+0x60), MAC (+0x1c0), IV (+0x1e0)
+  hole     RealAddr(r1 - 0x1130), 0x1130   # its frame and RsaVerify's stack
+  keep 0x1e0 8 0x264c4 0x264e0
+  hint 0x264c4 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x1d4 4 0x264d0 0x264e0
+  hint 0x264d0 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  hint 0x264e0 { assert Load(mem, RealAddr(r1 + 0x5c), 4) == 0x14; assert Load(mem, RealAddr(r1 + 0x50), 8) == r1 + 0x1c0; }
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x26478 { BootKept(h1, RealAddr(r1_0 - 0x1130), 0x1130, mem_0, mem); reveal BootFacts(); }
+  hint 0x26480 { BootKept(h1, RealAddr(r1_0 - 0x1130), 0x1130, mem_0, mem); reveal BootFacts(); }
+  hint 0x26500 { BootKept(h1, RealAddr(r1_0 - 0x1130), 0x1130, mem_0, mem); reveal BootFacts(); }
+  hint 0x2651c { BootKept(h1, RealAddr(r1_0 - 0x1130), 0x1130, mem_0, mem); }
+  hint 0x26528 { BootKept(h1, RealAddr(r1_0 - 0x1130), 0x1130, mem_0, mem); }
+  hint 0x26570 { FrameStore(h1, 0x4_0002_6570, own, r1_0, 0x1130, r9, 1); }
+cut 0x26480   # after the memcpy into F (an expected failure): its assumed precondition stays above
+  invariant r1 == r1_0 - 0x230
+  ghost    own == own_0
+cut 0x26520   # the join after F's check, past the other expected failures (corpus time-outs at 0x26528)
+  invariant r1 == r1_0 - 0x230
+  ghost    own == own_0
+loop 0x26568   # the IV F + 0x100 into the frame (+0x1e0)
+  invariant r1 == r1_0 - 0x230 && 1 <= CTR && CTR <= 0x10 && r9 + CTR == r1_0 - 0x40 && r10 + CTR == 0x64_01f1_c110
+
+# 0x26620 (0x75 with r3 = 1, a table made from the kernel's buffer r3, a KBuf view of 0x4000
+# bytes): if EA 0x30 has 0x2, 0x1 and 0x4 and the header passes (+0x110 & 0x7ffffffe = 0, +0x114 =
+# 1, k = +0x11c >= 0x140, +0x118 in [1, 0x3ec0]): its first 0x100 bytes zeroed, SHA-1 of
+# [r3 + k, + (0x4000 - k)) to r3 + 0x12c, 16 random bytes (RngD) to r3 + 0x100 as the IV, the body
+# encrypted in place (AES-CBC, key EA 0x20), HMAC of the header [r3 + 0x100, + 0x40) to r3. k is
+# not bounded above: for k > 0x4000 the hash and the encryption run (0x4000 - k) mod 2^32 bytes
+# from r3 + k, raw memory past the kernel's buffer (free under A3, so no failure here; FINDINGS
+# D25). Writes the kernel's memory and its stack only.
+routine FMake @ 0x26620
+  range 0x26620 0x267b0
+  range 0xa858 0xa870
+  inline 0xa808 0xa81c 0x26628
+  calls Check204 Memset ShaD AesKeyD RngD AesCbcD HmacShaV
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r28 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x8c0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires r3 >> 63 == 1 && r3 & 0x7fff_ffff_ffff_ffff < 0x1_0000_0000
+  requires own & LockBit(RealAddr(r2 + 0x1_6a90)) == 0
+  frame    0x200
+  isolate   # its stack-argument keeps time out together without it (as Key46, FLoad)
+  buffer   -0x1b0 0x180   # r1 + 0x50: HmacShaU's arguments, the AES context (+0x60), the IV (+0x1c0)
+  hole     RealAddr(r1 - 0x6c0), 0x6c0   # its frame and HmacShaU's stack
+  keep 0x1b0 8 0x26754 0x26774
+  hint 0x26754 { FrameLoadEnv(h1, r1, 0x50, r1 + 0x50, mem_pre, mem); }
+  keep 0x1a4 4 0x26768 0x26774
+  hint 0x26768 { FrameLoadEnv4(h1, r1, 0x5c, r1 + 0x5c, mem_pre, mem); }
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x266c4 { RawBufW(h1, own, r3, 0x100); }
+  hint 0x266e8 { RawBufW(h1, own, r9, 0x14); }
+  hint 0x26704 { RawBufW(h1, own, r3, 0x10); }
+  hint 0x26720 { FrameStore(h1, 0x4_0002_6720, own, r1_0, 0x6c0, r9, 1); }
+  hint 0x26744 { RawBufW(h1, own, r6, r5 & 0xffff_fff0); }
+  hint 0x26774 { RawBufW(h1, own, r3_0, 0x14); }
+loop 0x26718   # the IV r3 + 0x100 into the frame (+0x1c0)
+  invariant r1 == r1_0 - 0x200 && 1 <= CTR && CTR <= 0x10 && r9 + CTR == r1_0 - 0x30
+  invariant r31 == r3_0 && r29 - r31 < 0x1_0000_0000 && r10 + CTR == r3_0 + 0x110
+
+# 0x75 (0xb1b0, far stub K = 0x80 -> 0x267b8): for a page-aligned kernel buffer r4 of r5 = 0x4000
+# bytes (KBuf), r3 = 0: FLoad, r3 = 1: FMake; otherwise 0xc8000087. Expected to FAIL only through
+# FLoad's writes into F, which are FLoad's own expected failures (FINDINGS D23).
+routine H75 @ 0xb1b0
+  range 0xb1b0 0xb1b4
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x267b8 0x26824
+  implements Handler
+  calls KBuf FLoad FMake
+  stops 0x218
+  jumps 0x7d4 0x267b8
+  frame 0x60
+  hint 0x77c { FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaf00), 4) == 0x267b8; }
+  hint 0x267f4 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, OwnedCell, LockBit, OwnNext

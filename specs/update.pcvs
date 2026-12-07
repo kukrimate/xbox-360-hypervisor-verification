@@ -31,6 +31,8 @@ routine H41 @ 0x5b40
   callas 0x5de4 Memcpy
   stops 0x218
   frame 0x3f0
+  isolate   # batched, a goal reached the solver's limits in two corpus runs (2026-12-06); each
+           # assertion alone is small (KeyHmac: at most 7.7M)
   buffer -0x3a0 0x348   # r1 + 0x50 .. r1 + 0x398: HmacSha's stack arguments, the RC4 state (+0x60),
                         # the MAC (+0x170), the key (+0x180), the header copy (+0x190), the canary
   keep 0x394 4 0x5d68 0x5d94

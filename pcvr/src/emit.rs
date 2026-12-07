@@ -394,6 +394,13 @@ impl W<'_> {
                         _ if c.hole2.is_some() => format!("  HoleInQ(h1, c_lo2, c_len2, {hl}, {hn});"),
                         _ => String::new(),
                     },
+                    // the stack arguments it reads miss the lifted slots: a fact of the call's inputs,
+                    // checked before it (after it, with the callee's memory effect in context, it was
+                    // heavy-tailed: FMake 0x26774 6.7-159M by seed, FLoad 0x264e0 a time-out)
+                    match c.stackargs {
+                        Some((k, sn)) if self.lifted => format!("  assert {nn}_Args({}, 0x{sn:x}, r1_0);  // the stack arguments it reads are not lifted", h(&format!("RealAddr(r1 + 0x{k:x})"))),
+                        _ => String::new(),
+                    },
                     format!("  {} := {cn}(h1, {}, {});  // by contract", outs.join(", "), name(ret), args.join(", ")),
                     // the callee's preconditions and what follows the call, apart: together their cost
                     // was heavy-tailed (0x29888's call: 28-123M by seed; 1M and 3-17M apart)
@@ -421,10 +428,6 @@ impl W<'_> {
                         each.iter().map(|e| format!("  assert {e};  // a live slot lies outside the callee's hole")).collect::<Vec<_>>().join("\n")
                     } else {
                         String::new()
-                    },
-                    match c.stackargs {
-                        Some((k, sn)) if self.lifted => format!("  assert {nn}_Args({}, 0x{sn:x}, r1_0);  // the stack arguments it reads are not lifted", h(&format!("RealAddr(r1 + 0x{k:x})"))),
-                        _ => String::new(),
                     },
                     "}".to_string(),
                 ];

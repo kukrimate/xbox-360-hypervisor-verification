@@ -59,6 +59,8 @@ routine KeyDerive @ 0x3b10
   saves    r1 r30 r31 LR
   requires r2 == 0x2_0000_0000 && 0x6a0 <= r1 - h1 && r1 - h1 <= 0x1f00 && BootFacts(mem)
   frame    0x120
+  isolate   # batched, a goal reached the solver's limits in two corpus runs (2026-12-06); each
+           # assertion alone is small (KeyHmac: at most 7.7M)
   buffer   -0xd0 0xb4   # the HMAC context, the canary
   hole     RealAddr(r1 - 0x4a0), 0x4a0
   reveal   RealAddr, ValidH1, StackR, InR
@@ -144,3 +146,198 @@ loop 0x3cd8   # the IV, view + 0x100 to the frame
   invariant r1 == r1_0 - 0x210 && 1 <= CTR && CTR <= 0x10 && r29 == r2_0 + 0x1_6a98
   invariant r10 + CTR == r31 + 0x110 && r9 + CTR == r1_0 - 0x50 + 0x10 && HViewOwned(own, r31, 0x1000)
   ghost    own == own_0 | 0x400   # the lock 0x6a98 held
+
+# ---- the settings path of 0x38 (ids 0x1000-0x1020, far 0x2e580; SPEC §5.4, §5.5) ----
+
+# 0x24dd8 (far code, called directly): if r4 = 0x10, under the DVD lock 0x6e50, and if the flag
+# byte r2 + 0x1_000c is set, the DVD key [r2 + 0x1_0010, + 0x10) (cells of 0x6e50) is copied to
+# [r3, r3 + 0x10) in the caller's frame; returns the flag (0 if r4 is not 0x10).
+routine DvdKey @ 0x24dd8
+  range 0x24dd8 0x24e4c
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x24de0
+  calls Lock Release
+  modifies r0 r3 r4 r9 r10 r11 r12 CTR crall r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x300 <= r1 - h1 && r1 - h1 <= 0x1f00 && r3 - r1 <= 0x3f0
+  requires r3 - h1 <= 0x1ef0
+  requires own & LockBit(RealAddr(r2 + 0x1_6e50)) == 0
+  ensures  r3 <= 0xff
+  frame    0x70
+  hole     RealAddr(r1 - 0x70), 0x70 + (r3 - r1) + 0x10   # its stack up through [r3, + 0x10)
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x24e30 { StackApart(h1, r10, 1, r1_0 - 0x70, 0x70); assert (r3_0 + 0x10) - (0x70 + (r3_0 - r1_0) + 0x10) == r1_0 - 0x70; FrameStore(h1, 0x4_0002_4e30, own, r3_0 + 0x10, 0x70 + (r3_0 - r1_0) + 0x10, r10, 1); }
+loop 0x24e28   # the 16 key bytes to r3_0..
+  invariant r1 == r1_0 - 0x70 && 1 <= CTR && CTR <= 0x10 && r10 + CTR == r3_0 + 0x10 && r11 + CTR == 0x2_0001_0020
+  ghost    own == own_0 | 0x2000
+
+# 0x2d8a0: SHA-1 of P's id table [P + 0x14, + 0x3ec) (P's second pointer r2 + 0x1_6320, a boot
+# fact) into its frame, compared with the digest at P + 0 (Cmp); the panic 0x218 if they differ.
+# Writes its stack only.
+routine IdDigOK @ 0x2d8a0
+  range 0x2d8a0 0x2d924
+  calls ShaD Cmp Check204
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x680 <= r1 - h1 && r1 - h1 <= 0x1f00
+  frame    0x80
+  buffer   -0x30 0x14   # the digest, r1 + 0x50
+  hole     RealAddr(r1 - 0x480), 0x480   # its frame and ShaD's stack
+  reveal   RealAddr, ValidH1, StackR, InR
+
+# 0x2d928: after 0x2d8a0's check, the entry of P's id table whose first doubleword is r3 (0x3e
+# entries of 16 bytes from P + 0x20), or 0 if none or r3 = 0. Writes its stack only.
+routine IdFind @ 0x2d928
+  range 0x2d928 0x2d988
+  calls IdDigOK
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x700 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires BootFacts(mem)
+  ensures  r3 == 0 || (r3 - 0x64_01f1_8020 < 0x3e0 && (r3 - 0x64_01f1_8020) & 0xf == 0)
+  frame    0x60
+  hole     RealAddr(r1 - 0x4e0), 0x4e0
+  reveal   RealAddr, ValidH1, StackR, InR
+  hint 0x2d94c { BootKept(h1, RealAddr(r1_0 - 0x4e0), 0x4e0, mem_0, mem); reveal BootFacts(); }
+loop 0x2d958
+  invariant r1 == r1_0 - 0x60 && r11 < 0x3e && r3 == 0x64_01f1_8020 + 0x10 * r11
+
+# 0x2d990 (0x38's id 0): the kernel's 0x1a8-byte record (r3, a KBuf view) copied into its frame;
+# unless it equals the key area's B + 0x9c8 or its id's low 24 bits differ from it (+0x18), SHA-1
+# of its first 0xa8 bytes, RSA-checked (RsaVerify, the image's key r2 + 0x1_1318) against its
+# signature at +0xa8. Then under 0x62f8: the entry of its 40-bit id (IdFind) has its count (+8)
+# incremented below 0xfffffffe, or, if none and the table's count P + 0x14 is below 0x3e, a new
+# entry at P + 0x20 + 16·count; the table re-digested into P + 0 (ShaO). Writes its stack and
+# [P, P + 0x400), cells of 0x62f8.
+routine IdAdd @ 0x2d990
+  range 0x2d990 0x2db48
+  range 0xa85c 0xa870
+  inline 0xa80c 0xa81c 0x2d998
+  calls MemcpyF Cmp Check204 ShaD ShaO RsaVerify Lock Release IdFind
+  callas 0x2da28 ShaD
+  callas 0x2dadc ShaO
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x15c0 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & (LockBit(RealAddr(r2 + 0x1_62f8)) | LockBit(RealAddr(r2 + 0x1_6978))) == 0
+  requires BootFacts(mem)
+  frame    0x240
+  buffer   -0x1f0 0x1c4   # the record r1 + 0x50 (0x1a8) and its digest r1 + 0x200 (0x14)
+  hole     RealAddr(r1 - 0x1140), 0x1140   # its frame and RsaVerify's stack
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x2d9b0 { BootKept(h1, RealAddr(r1_0 - 0x1140), 0x1140, mem_0, mem); reveal BootFacts(); }
+  hint 0x2da90 { BootKept(h1, RealAddr(r1_0 - 0x1140), 0x1140, mem_0, mem); }
+  hint 0x2dab4 { IdStore(h1, 0x4_0002_dab4, own, RealAddr(r1_0 - 0x1140), 0x1140, RealAddr(r3 + 8), 4); }
+  hint 0x2dafc { BootKept(h1, RealAddr(r1_0 - 0x1140), 0x1140, mem_0, mem); reveal BootFacts(); }
+  hint 0x2db2c { IdStore(h1, 0x4_0002_db2c, own, RealAddr(r1_0 - 0x1140), 0x1140, RealAddr(r10 + 0x14), 4); }
+  hint 0x2db30 { IdStore(h1, 0x4_0002_db30, own, RealAddr(r1_0 - 0x1140), 0x1140, RealAddr(r11), 8); }
+  hint 0x2db34 { IdStore(h1, 0x4_0002_db34, own, RealAddr(r1_0 - 0x1140), 0x1140, RealAddr(r11 + 8), 4); }
+  hint 0x2db38 { IdStore(h1, 0x4_0002_db38, own, RealAddr(r1_0 - 0x1140), 0x1140, RealAddr(r11 + 0xc), 4); }
+  hint 0x2dabc { BootKept(h1, RealAddr(r1_0 - 0x1140), 0x1140, mem_0, mem); reveal BootFacts(); }
+  hint 0x2dadc { assert r9 == 0x64_01f1_8000; IdRange(own, r9, 0x14); }
+
+# 0x2e4c0 called directly (0x2e580 at 0x2e7e4): Mirror without the far stub. Expected to FAIL at
+# 0x2e2e0 only (P + 0x604, FINDINGS D17), as Mirror.
+routine MirrorD @ 0x2e4c0
+  range 0x2e4c0 0x2e578
+  inline 0x2e220 0x2e2f4 0x2e55c
+  calls Lock Release Memcpy Cmp
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca r2Save
+  saves    r1 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x300 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & LockBit(RealAddr(r2 + 0x1_62c4)) == 0
+  requires BootFacts(mem)
+  frame    0xd0
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x2e4e4 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e4f4 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e528 { MirrorStore(h1, 0x4_0002e528, own, RealAddr(r1_0 - 0xd0), 0xd0, RealAddr(r10 + 0x614), 4); }
+  hint 0x2e53c { MirrorStore(h1, 0x4_0002e53c, own, RealAddr(r1_0 - 0xd0), 0xd0, RealAddr(r10 + 0x638), 8); }
+  hint 0x2e530 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e540 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e548 { MirrorStore(h1, 0x4_0002e548, own, RealAddr(r1_0 - 0xd0), 0xd0, RealAddr(r10 + 0x640), 8); }
+  hint 0x2e54c { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e244 { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e2dc { BootKept(h1, RealAddr(r1_0 - 0xd0), 0xd0, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e554 { assert r3 == 0x64_01f1_8700; MirrorRange(own); }
+
+# 0xb148 (far stub, K = 0x4c) -> far 0x2e580 (0x38's ids 0x1000-0x1020, r3 = id, r4 the kernel's
+# buffer, r5 its size): for id < 0x21 whose size in the settings table (r2 + 0x1_1cb8, SetTab) is
+# r5, under 0x62c4, if the id's counter B + 0xfe00 + id is nonzero, the buffer's view (KBuf); id 0:
+# IdAdd; id 1: copied to P + 0x400 (0x200 bytes); id 3: a halfword (or B + 0xc8's, by the flags at
+# EA 0x30) to P + 0x602; id 0x1c: a nonzero word to P + 0x680 + 4·(count & 0x1f), the count
+# r2 + 0x1_62c8 incremented; id 0x1e: the 0xa0-byte record into its frame, the DVD key (DvdKey) or
+# zeros at +0x80, SHA-1 of +0x14..0xa0 into +0, copied to P + 0x780. Then the counter decremented
+# if positive, 0x62c4 released, the mirror (MirrorD). Expected to FAIL at 0x2e6cc only (P + 0x602,
+# also written without the lock: FINDINGS D17).
+routine Settings @ 0xb148
+  range 0xb148 0xb14c
+  range 0x77c 0x784
+  range 0x7c8 0x7d4
+  range 0x2e580 0x2e7f8
+  range 0xa84c 0xa870
+  inline 0xa7fc 0xa81c 0x2e588
+  jumps 0x7d4 0x2e580
+  calls Lock Release Check204 KBuf Memcpy DvdKey ShaD IdAdd MirrorD
+  stops 0x218
+  modifies r0 r3 r4 r5 r6 r7 r8 r9 r10 r11 r12 CTR crall xer_ca xer_so r2Save
+  saves    r1 r25 r26 r27 r28 r29 r30 r31 LR
+  requires r2 == 0x2_0000_0000 && 0x1700 <= r1 - h1 && r1 - h1 <= 0x1f00
+  requires own & (LockBit(RealAddr(r2 + 0x1_62c4)) | LockBit(RealAddr(r2 + 0x1_62f8)) | LockBit(RealAddr(r2 + 0x1_6e50)) | LockBit(RealAddr(r2 + 0x1_6978))) == 0
+  table    FarPtr 0x80 1
+  table    FarTab 0xae80 0x8c
+  table    SetTab 0x2_0001_1cb8 0x21
+  requires BootFacts(mem) && FarPtr(mem) && FarTab(mem) && SetTab(mem)
+  frame    0x140
+  buffer   -0xf0 0xa0   # id 0x1e's record, r1 + 0x50
+  hole     RealAddr(r1 - 0x1280), 0x1280   # its frame and IdAdd's stack
+  reveal   RealAddr, LockWord, LockBit, ValidH1, StackR, InR
+  hint 0x77c { FarPtrKept(h1, RealAddr(r1_0 - 0x1280), 0x1280, mem_0, mem); reveal FarPtr(); reveal Load; assert Load(mem, RealAddr(0x80), 4) == 0xae80; }
+  hint 0x780 { FarTabKept(h1, RealAddr(r1_0 - 0x1280), 0x1280, mem_0, mem); reveal FarTab(); reveal Load; assert Load(mem, RealAddr(0xaecc), 4) == 0x2e580; }
+  hint 0x2e5d0 { SetTabKept(h1, RealAddr(r1_0 - 0x1280), 0x1280, mem_0, mem); reveal SetTab(); reveal Load; assert Load(mem, RealAddr(0x2_0001_1cbc), 4) == 0x0400_0200; assert Load(mem, RealAddr(0x2_0001_1d30), 4) == 0x0780_00a0; }
+  hint 0x2e60c { BootKept(h1, RealAddr(r1_0 - 0x1280), 0x1280, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e634 { BootKept(h1, RealAddr(r1_0 - 0x1280), 0x1280, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e644 { BootKept(h1, RealAddr(r1_0 - 0x1280), 0x1280, mem_0, mem); }
+  hint 0x2e668 { assert r3 == 0x64_01f1_8400 && r5 & 0xffff_ffff == 0x200; SetRange(own, r3, 0x200); }
+  hint 0x2e718 { SetStore(h1, 0x4_0002_e718, own, RealAddr(r1_0 - 0x1280), 0x1280, RealAddr(r10 + r29), 4); }
+  hint 0x2e724 { SetStore(h1, 0x4_0002_e724, own, RealAddr(r1_0 - 0x1280), 0x1280, RealAddr(r11 + 0x62c8), 4); }
+  hint 0x2e7ac { assert r3 == 0x64_01f1_8780; SetRange(own, r3, 0xa0); }
+  hint 0x2e748 { FrameStore(h1, 0x4_0002_e748, own, r1_0, 0x1280, r11, 8); }
+  hint 0x2e6a0 { BootKept(h1, RealAddr(r1_0 - 0x1280), 0x1280, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e7bc { BootKept(h1, RealAddr(r1_0 - 0x1280), 0x1280, mem_0, mem); reveal BootFacts(); }
+  hint 0x2e7d8 { SetStore(h1, 0x4_0002_e7d8, own, RealAddr(r1_0 - 0x1280), 0x1280, RealAddr(r27 + r11), 1); }
+  hint 0x2e7e4 { BootKept(h1, RealAddr(r1_0 - 0x1280), 0x1280, mem_0, mem); }
+loop 0x2e740   # id 0x1e: the record's 0x14 doublewords into the frame
+  invariant r1 == r1_0 - 0x140 && 1 <= CTR && CTR <= 0x14 && r11 + 8 * CTR == r1_0 - 0x50
+  invariant r3 >> 63 == 1 && r3 & 0x7fff_ffff_ffff_ffff < 0x1_0000_0000 + 8 * (0x14 - CTR)
+  ghost    own == own_0 | 0x2
+
+# 0x38 (0x7a90, set a key), if EA 0x30 has the bits 0x2 and 0x1: ids below 0x39 and 0x44 (their
+# slot B + 0x18 + the halfword at r2 + 0x1_0e48 + 2·id, flags and size the word at r2 + 0x1_0ec0 +
+# 4·id; 0x44: B + 0x1df8, 0x100 bytes), with the slot's flag 0x0800_0000 and EA 0x30's bit 0x4, take
+# the kernel's buffer (KBuf) into the slot: id 0 a byte (after KeyScan, KeyChk and CmpCt), others
+# length-prefixed (memset, sth, memcpy) or of exactly the slot's size (memcpy); then Mirror and
+# KeyScan. 0x46: Key46; 0x47: KeySet47; 0x4d: KeyRsa4d; 0xe0-0xe7: KeyDerive (B + 0xfd80 + 16·i);
+# 0xf0: B + 0xfd80 cleared (memset, 0x80 bytes); 0x1000-0x1fff: Settings. Expected to FAIL exactly
+# at its own lockless key-area writes (FINDINGS D9; the key-area policy, SPEC §5.5): 0x7c6c,
+# 0x7ca0, 0x7cac, 0x7cb4 and 0x7d6c.
+routine H38 @ 0x7a90
+  range 0x7a90 0x7dac
+  range 0xa850 0xa870
+  inline 0xa800 0xa81c 0x7a98
+  implements Handler
+  calls KBuf KeyScan KeyChk CmpCt Memset Memcpy Mirror Key46 KeySet47 KeyRsa4d KeyDerive Settings
+  stops 0x218
+  frame 0x90
+  hint 0x7b90 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x7cb8 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x7cc0 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x7ce0 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x7d18 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x7d4c { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  hint 0x7d90 { BootKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarPtrKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); FarTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); SetTabKept(h1, RealAddr(h1 + 0x200), 0x1cf8, mem_0, mem); }
+  reveal ExitOK, RealAddr, ValidH1, StoreT, FreeStoreT, FreeStore, SocAllow, InHole, Stable, Boot, StackR, InR, LockWord, LockBit

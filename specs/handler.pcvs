@@ -31,6 +31,10 @@ contract Handler
   table    FarPtr 0x80 1
   table    FarTab 0xae80 0x8c
   requires FarPtr(mem) && FarTab(mem)
+  # the settings table of 0x2e580 (0x38's ids 0x1000-0x1020): P offset and size per id, image data
+  # (Stable, SPEC §5.5)
+  table    SetTab 0x2_0001_1cb8 0x21
+  requires SetTab(mem)
   # this thread's stack below the pushed r2 (at h1 + 0x1ef8): the dispatcher's slot is kept
   hole     RealAddr(h1 + 0x200), 0x1cf8
   # no lock held at the return; SRR0/SRR1 those of the sc, or SRR1[HV] = 0 (G1)

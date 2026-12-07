@@ -180,7 +180,10 @@ Goals, for every reachable state and every thread:
     store); the in-place byte reversal `0xb498` (`ByteRev`) and the bit count `0xb450` (`Popcnt`, no
     store); the DVD's AES-based one-way functions `0x23620` (`DvdMac`) and `0x20300` (`DvdHash`);
     AES-CBC with its output and IV in the caller's frame (`AesCbcS`, `0x20128`) or its output an
-    owned hashed view (`AesCbcV`, `0xb370`). Each stores only in its stack and its stated output.
+    owned hashed view (`AesCbcV`, `0xb370`); SHA-1 `0x22db8` with its digest in cells of a lock
+    the caller holds (`ShaO`, `RangeOwnedE`: 0x38's id table); HMAC-SHA-1 `0x23060` (the body
+    behind `0xb458`) called directly, its MAC at r1 + 0x1c0 or at r1 + 0x170 or in `BufOK` memory
+    (`HmacShaU`, `HmacShaV`: 0x75). Each stores only in its stack and its stated output.
   - The count of the import-shim table (§4.9) is kept by `MemcpyF`, `AesKeyD` and `AesBlockD`
     (`keepst`, 2026-12-04): each stores only in its holes, which its requires put in the stack or
     in `BufOK` memory, and neither covers the count.
@@ -347,6 +350,14 @@ OPEN_M(0) = first(M 0); OPEN_M(i) = first(M i) ∨ (OPEN_M(i−1) ∧ ¬last(M(i
   settings S; only store `0x3fd8`), since its first consumers 0x54-0x5b and `Mirror` (2026-12-03).
   So is 0x1_6398 (= B + 0x4000, the Ex key vault V; only store `0x3fc8`), since its first consumers
   0x4e, 0x4f, 0x50 and 0x51 (2026-12-03).
+- Since 0x38's settings path (2026-12-06): r2 + 0x1_62d8 (= B + 0xfe00, the per-id counters; only
+  store `0x2e180` in P's initializer `0x2e120`, far 0x3c, called only at `0x3024` in `0x2ff0`) and
+  r2 + 0x1_6320 (= P, a second pointer to it; only store `0x2dc08` in `0x2dbd8`, far 0x34, called
+  only at `0x3020` in `0x2ff0`); `0x2ff0` is reached only from the init `0x3100` (§5.5). With 0x75:
+  r2 + 0x1_62e0 (= 0x64_01f1_c000, the DVD table F; only store `0x2e178`, in `0x2e120`).
+- The settings table r2 + 0x1_1cb8 (0x21 words: offset in P << 16 | size, per id) is image data
+  that no code writes (census 2026-12-06: no store, copy or clear into r2 + [0x1_1000, 0x1_2000)):
+  `Stable`, its words a `table` (`SetTab`) as the far table's are (A8, obligation 7).
 
 ### 4.9 Import-shim table (per store; read under the paging lock)
 - JT: the count of the import-shim table T = RA [0x102_0001_6720, 0x102_0001_6920) (r2 + 0x1_6720:
@@ -613,7 +624,11 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   authentication page into the DVD state, cells of 0x6e50) and 0x2d (`0x27928`, the next LBA index
   to the kernel's word). PENDING: 0x2b (`0x27cf0`) verifies against a contract of `0x27778`, whose
   own proof needs a fact about owned cells across environment steps, and 0x2e (`0x27a70`) needs the
-  DVD state's monitor invariant (doc/paging-design.md); 0x2a, 0x2c, 0x74-0x76 to do.
+  DVD state's monitor invariant (doc/paging-design.md); 0x2a, 0x2c, 0x74, 0x76 to do. 0x75
+  (`0x267b8` through the stub `0xb1b0`, HvxDvdAuthFcrt): VERIFIED for its table build `0x26620`
+  (`FMake`, in the kernel's buffer: FINDINGS D25) and its dispatch (`H75`); its load of the DVD
+  table F (`0x26420`, `FLoad`; F's pointer r2 + 0x1_62e0 a boot fact, §4.8) FAILS exactly at its
+  fourteen writes into F, hashed HV memory no lock protects (FINDINGS D23).
 
 - 0x38 (`0x7a90`, set a key; `specs/setkey.pcvs`), its sub-operations so far: VERIFIED `0x7498`
   (`KeyChk`, the key area's RSA check), `0x3a00` (`KeyRsa4d`, key 0x4d: an RSA-checked flag) and
@@ -621,10 +636,16 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   in place, HMACed, RSA-checked, version- and console-checked, then applied); FAIL exactly at their
   lockless writes, as FINDINGS D9, D16, D17 and §5.5 decide: `0x3980` (`KeySet47`, r2 + 0x1_6600),
   `0x3b10` (`KeyDerive`, B + 0xfd80 + 16·i), `0x2e1d0` (`PolicyBits`, B + 0x30, P + 0x630) and
-  `0x2e800` (`KeyPolicy`, B + 0xc8, P + 0x602). To do: the settings path `0x2e580` (ids 0x1000-
-  0x1fff, under 0x62c4; P at offsets from the table r2 + 0x1_1cb8, counters at B + 0xfe00 + id,
-  outside the key-area census) and 0x38 itself.
-- ASSUMED (the dispatcher's result depends on them): the other 35 distinct targets of the table (corpus 2026-12-06).
+  `0x2e800` (`KeyPolicy`, B + 0xc8, P + 0x602). The settings path (ids 0x1000-0x1020, far
+  `0x2e580`, `Settings`, under 0x62c4; P at the offsets of the table r2 + 0x1_1cb8, counters at
+  B + 0xfe00 + id) with its callees `0x2d990` (`IdAdd`, id 0: an RSA-signed record into P's id
+  table under 0x62f8), `0x2d928`/`0x2d8a0` (`IdFind`, `IdDigOK`), `0x24dd8` (`DvdKey`) and
+  `0x2e4c0` called directly (`MirrorD`): VERIFIED but for the expected failures at `0x2e6cc`
+  (P + 0x602) and, as `Mirror`, `0x2e2e0` (FINDINGS D17). 0x38 itself (`0x7a90`, `H38`): FAILS
+  exactly at its own lockless key-area writes `0x7c6c`, `0x7ca0`, `0x7cac`, `0x7cb4` (the slots of
+  ids below 0x39 and 0x44) and `0x7d6c` (the clear of B + 0xfd80), FINDINGS D9.
+- ASSUMED (the dispatcher's result depends on them): the other 33 distinct targets of the table
+  (corpus 2026-12-07).
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
   0x6b and others (stores into the key area at 0x76_01ee_0000 through the pointers
   boot writes at r2 + 0x1_63c0..0x1_6660, §5.5: the census finds most of it written with no lock, an
@@ -775,7 +796,9 @@ doc/pcvr-design.md §10), and D.lo/D.hi wait for the monitor invariants.
 |---|---|---|
 | 0x102_0001_6ba0-0x6e50 | 0x6e50 (0x2000) | user, 2026-11-30 (the DVD-authentication state) |
 | 0x164_01f1_8678-8680 | 0x62c4 (0x2) | user, 2026-11-30 |
-| 0x164_01f1_8614-8618, 0x164_01f1_8638-8650, 0x164_01f1_8700-8780 (P + 0x614, +0x638, +0x700) | 0x62c4 (0x2) | the P census (`tests/pcensus.py`: every store and memcpy/memset through a register loaded from the boot-fact pointer r2 + 0x1_62d0; then every store or copy in the image at those offsets from any base, 2026-12-03): written only by the settings mirror `0x2e4c0` and by `0x27f08` (+0x648), both under 0x62c4; P's initializer `0x2e120` (computes P itself; no caller, the boot path) writes other offsets. Not +0x604: also written without the lock (FINDINGS D17). Added 2026-12-03 for `Mirror`, `DvdVer`. |
+| 0x164_01f1_8614-8618, 0x164_01f1_8638-8650, 0x164_01f1_8700-8780 (P + 0x614, +0x638, +0x700) | 0x62c4 (0x2) | the P census (`tests/pcensus.py`, 2026-12-03, extended 2026-12-06 to P's second pointer r2 + 0x1_6320, the locks 0x62c4 and 0x62f8, indexed stores and `add`-formed copies): written only by the settings mirror `0x2e4c0` and by `0x27f08` (+0x648), both under 0x62c4; P's initializer `0x2e120` (computes P itself; no caller, the boot path) writes other offsets. Not +0x604: also written without the lock (FINDINGS D17). Added 2026-12-03 for `Mirror`, `DvdVer`. |
+| 0x164_01f1_8400-8600, 0x164_01f1_8680-8820 (P + 0x400, +0x680 .. +0x820), 0x102_0001_62c8-62cc (r2 + 0x1_62c8), 0x176_01ee_fe00-fe21 (B + 0xfe00) | 0x62c4 (0x2) | 0x38's settings `0x2e580` (2026-12-06): its ids 1, 0x1c and 0x1e write P at the table's offsets (0x400 + 0x200, 0x680 + 4·(count & 0x1f), 0x780 + 0xa0), its count r2 + 0x1_62c8 and its per-id counters B + 0xfe00 + id (id < 0x21), all under 0x62c4; the P census finds no other writer, `tests/census.py` none of r2 + 0x1_62c8, and the key-area census (below) none of B + 0xfe00..0xfe21. Not +0x602 (id 3): also written without the lock (FINDINGS D17). |
+| 0x164_01f1_8000-8400 (P's id table) | 0x62f8 (0x4) | the P census (2026-12-06): written by `0x2d990` (0x38's id 0) under 0x62f8, and by `0x2db50` (0x30) without it (FINDINGS D24, an expected failure of 0x30); `0x2dbd8` at boot. |
 | 0x100_0000_0030-0034 (the flag word at EA 0x30), 0x164_01f1_8610-8614 (P + 0x610) | 0x665c (0x20) | EA 0x30's only store is `0x3860` in `0x3830`, under 0x665c; P + 0x610 is written by `0x3830` (`0x3878`, under 0x665c) and by `0x2e120` (boot only). Added 2026-12-03 for `Flags`. |
 | 0x176_01ee_8004-0xbe9c (the revocation list R + 4, B + 0x8000) | R (0x8000) | the R census of §5.5 (2026-12-03): written only by 0x48 and `0x2d310`, both under the lock word R; added for 0x48. |
 | 0x176_01ee_fc00-0xfd40 (the key table, B + 0xfc00) | 0x6668 (0x40) | written by 0x6a (AES-CTR output) and 0x6b (`stb` at 0x30ce8), both under 0x6668; the census of every key-area pointer finds no other writer (below). Added 2026-12-03 for 0x6a. |

@@ -799,8 +799,10 @@ With both, 0x3c inlines 0x5348 unchanged; `stackargs` (§9) carries HmacSha's st
   value is never observed, and the next write to the slot stores to memory as well.
 - **`stackargs`** (§9) is ported: a contract that reads its stack arguments states `stackargs K N`,
   its `requires` may read only `Load(mem, RealAddr(r1 + C), W)` inside [K, K + N) (a syntactic
-  check), and the caller asserts the region misses every lifted slot (`N_Args`). First user:
-  HmacSha (its MAC pointer and length at r1 + 0x50, 0x5c).
+  check), and the caller asserts the region misses every lifted slot (`N_Args`), before the call
+  with the hole's facts: after it, with the callee's memory effect in context, the goal was
+  heavy-tailed (FMake's call at 0x26774: 6.7-159M by seed, 10M at most before it; 2026-12-06).
+  First user: HmacSha (its MAC pointer and length at r1 + 0x50, 0x5c).
 - **Reading the stack arguments back:** in a routine calling a `stackargs` contract, each 4- or
   8-byte frame store also states `StoreLoad` (the value reads back) and `StoreLoadFrame` (a load
   apart from the store is unchanged, at the `Load` level, triggered on `Load(Store(..))`). Hints

@@ -74,6 +74,14 @@ def main():
     print("tests/Platform.dfy: " + pf.stdout.strip().splitlines()[-1])
     # a routine with cut points is a file per method (doc/pcvr-design.md §20): "NAME_cADDR: cut of NAME"
     names = re.findall(r"^(\w+): (?:\d+ instructions|contract|data tables|cut of)", tr.stdout, re.M)
+    # ONLY=A,B: verify these routines alone and compare only their expected failures, to finish a
+    # run cut short over the routines whose generated files changed (a partial check, so stated)
+    only = [x for x in os.environ.get("ONLY", "").split(",") if x]
+    if only:
+        missing = [x for x in only if x not in names]
+        if missing:
+            print("ONLY names no routine: " + ", ".join(missing)); return 1
+        names = only
     jobs = int(os.environ.get("JOBS", "2"))
     # run.sh caps each run's memory (MEM): share 112 GB of the 128 GB among the parallel runs
     wall = os.environ.get("WALL", "10800")
@@ -98,12 +106,13 @@ def main():
             print(line, flush=True)
             bad += not ok
             got.update(errs)
-    exp = expected()
+    exp = {e for e in expected() if not only or e[0] in only}
     for e in sorted(got - exp):
         print(f"UNEXPECTED failure: {e[0]} at {e[1]}"); bad += 1
     for e in sorted(exp - got):
         print(f"expected failure did not occur: {e[0]} at {e[1]}"); bad += 1
-    print("corpus OK" if not bad else f"corpus FAILED ({bad})")
+    part = f" (partial: {len(only)} routines)" if only else ""
+    print(("corpus OK" if not bad else f"corpus FAILED ({bad})") + part)
     return 1 if bad else 0
 
 if __name__ == "__main__":

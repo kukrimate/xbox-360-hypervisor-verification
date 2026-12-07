@@ -279,7 +279,10 @@ each have a locked and an unlocked writer: a lost update of a status halfword (t
 `0x2e220`, the value `0x2e4c0` reads back at +0x602 for +0x614). Impact: what reads P is not yet
 established. The proof owns only the cells with no unlocked writer (+0x614, +0x638-0x650,
 +0x700-0x780, +0x678 for 0x62c4; +0x610 for 0x665c); `Mirror`'s store to +0x604 is an expected
-failure.
+failure. Since 2026-12-06 also 0x38's settings (`0x2e580`): +0x400-0x600, +0x680-0x820, written only
+by it under 0x62c4 (its store to +0x602, id 3, is the expected failure here); and P's id table
+[P, P + 0x400) for 0x62f8 (D24). P also has a second pointer, r2 + 0x1_6320 (a boot fact, written
+by `0x2dbd8`), which the census of 2026-12-03 missed; through it only [P, P + 0x400) is written.
 
 The key vault proper (B + 0x18 .. B + 0x4000, ids < 0x4a) is not affected in this way: every write
 there needs flag 0x4, set only by 0x35 after an RSA-checked reply to a per-boot challenge
@@ -417,8 +420,48 @@ access to the offset in the image, 2026-12-06). Verified by reading (2026-12-06)
   while a load is in progress, with F + 0x11c and F + 0x118 (its index bound) the kernel's: 16
   bytes from F + k + 32·i go into 0x74's copy of the kernel's buffer, which it copies back
   (`0x263e4`), so from outside F (no HV secret identified there).
-- **In the proofs.** 0x75's spec is expected to FAIL at the memcpy into F and at the decrypt (free
-  stores to hashed HV memory with no lock, SPEC §5.5); not yet written.
+- **In the proofs.** 0x75's load (`FLoad`, 2026-12-06) FAILS exactly at its fourteen writes into
+  F (the memcpy, the two memsets, the decrypt and the ten header stores; tests/expected.txt): free
+  stores to hashed HV memory with no lock (SPEC §5.5). The rest of 0x75 verifies.
+
+## D24 (low): 0x30 appends to P's id table without its lock or its bound
+P's id table [P, P + 0x400) (P's second pointer r2 + 0x1_6320, a boot fact): a SHA-1 digest at
+P + 0 of [P + 0x14, + 0x3ec), a count at P + 0x14, and 0x3e entries of 16 bytes from P + 0x20 (a
+40-bit id, a use count, a word). 0x38's id 0 (`0x2d990`) adds an entry from an RSA-signed record
+(the image's key r2 + 0x1_1318) under the lock 0x62f8, and only while the count is below 0x3e
+(`0x2db04`). 0x30 adds its own entry through far 0x38 (`0x2db50`, stub `0xb120`, called at
+`0x7954`) with neither: no 0x62f8 (it holds 0x6a98) and no check of the count (`0x2db5c`-
+`0x2db98`: P + 16·(count + 2) gets the entry, then count + 1).
+- Reachability (read 2026-12-06): 0x30 skips the append once EA 0x30 bit 0x2 is set (`0x76fc`);
+  only 0x30 sets that bit (`Flags(0x42)` at `0x793c`; every call of `0x3830` listed), none clears
+  it, and hv.bin's boot value of the word is 0x8000. 0x38 refuses to run without bit 0x2
+  (`0x7a9c`-`0x7ab4`). So the one append runs right after the first 0x30 sets the bit, on the
+  count the boot left (`0x2dbd8` only digests the table; if P starts zeroed, count 0: not
+  checked). An overrun (count 0x3e: the entry at P + 0x400, over 0x38's setting 1) is then
+  unreachable in this image; it would need the table filled before the first 0x30.
+- What remains: the bit is set at `0x793c`, before the append at `0x7954`, so a 0x38 id 0 on
+  another thread can interleave with it: both read and write the count and a slot, one under
+  0x62f8 and one without (a lost update or a shared slot). Both re-digest the table at the end
+  (`0x2dadc`, `0x2dbd0`); if a digest is taken while the other thread writes, P + 0 disagrees
+  with the table and `0x2d8a0` panics at the next lookup (`0x2d904`): an HV lockup the kernel
+  could cause by timing (the interleaving not checked in detail).
+The proof keeps [P, P + 0x400) a cell of 0x62f8: 0x30's spec is expected to fail at `0x2db74`
+and `0x2db98` (0x30 not yet done).
+- Observation (G2, not checked): 0x38's id 0x1e (`0x2e730`-`0x2e7ac`) puts the DVD key (`0x24dd8`,
+  r2 + 0x1_0010, under 0x6e50) at +0x80 of the record it copies to P + 0x780, so P + 0x800 holds
+  the DVD key. Whether any path discloses P (or the page at P + 0x2000 that `0x2e2f8` fills) to the
+  kernel is open (D17: what reads P is not yet established).
+
+## D25 (low): 0x75's table build encrypts up to 4 GB past the kernel's buffer (an HV lockup)
+0x75 with r3 = 1 (`0x26620`) builds a DVD table in the kernel's own 0x4000-byte buffer (a KBuf view,
+`0x267e8`). Its header checks bound k = +0x11c below (`0x26694`: k >= 0x140) but not above, and
+the length is 0x4000 - k (`0x266bc`). For k > 0x4000 it hashes (`0x266e8`, SHA-1) and then
+encrypts in place (`0x26744`, AES-CBC under the HV's key at EA 0x20) (0x4000 - k) mod 2^32 bytes
+from the buffer + k: raw memory up to 4 GB past the buffer (read 2026-12-06). Raw memory is the
+kernel's (A3), so the proof sees no violation (`RawBufW`); the run's end lies past physical memory
+(512 MB) or, if raw addresses wrap, reaches the HV's own physical pages without their hashing.
+Either way the expected effect is a machine check or an integrity failure: an HV lockup the kernel
+can cause at will. Encrypting the kernel's table under the HV key is this path's purpose.
 
 ## Decisions (user)
 - JP and JH stay invariants; D2 and D4 are their known violations.

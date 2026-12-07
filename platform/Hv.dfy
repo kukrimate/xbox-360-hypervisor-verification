@@ -13,7 +13,10 @@ predicate InR(a: bv64, lo: bv64, hi: bv64) { lo <= a && a < hi }
 // constRanges = stableRanges
 predicate Stable(a: bv64) {
   InR(a, 0x100_0000_08c0, 0x100_0000_08e0) || InR(a, 0x102_0001_5fd0, 0x102_0001_61b0) ||
-  InR(a, 0x100_0000_0080, 0x100_0000_0084) || InR(a, 0x100_0000_ae80, 0x100_0000_b0b0)
+  InR(a, 0x100_0000_0080, 0x100_0000_0084) || InR(a, 0x100_0000_ae80, 0x100_0000_b0b0) ||
+  // the settings table of 0x2e580 (0x21 words: P offset, size), image data no code writes (census
+  // 2026-12-06: no store, copy or clear into r2 + [0x1_1000, 0x1_2000); SPEC §5.5)
+  InR(a, 0x102_0001_1cb8, 0x102_0001_1d3c)
 }
 // cells written only at boot (Spec.lean bootMem; SPEC §4.8, §5.5): the pointer at r2 + 0x1_62d0,
 // the key table's pointer at r2 + 0x1_6660 (written once by 0x309c8 on the boot path), and the
@@ -24,7 +27,12 @@ predicate Boot(a: bv64) {
   InR(a, 0x102_0001_63c0, 0x102_0001_63c8) || InR(a, 0x102_0001_6628, 0x102_0001_6638) ||
   InR(a, 0x102_0001_6398, 0x102_0001_63a0) || InR(a, 0x102_0001_6328, 0x102_0001_6330) ||
   // the revocation lists' descriptors S0, S1 (pointer, pointer + 0x150, capacity; SPEC §5.5)
-  InR(a, 0x102_0001_6300, 0x102_0001_6314) || InR(a, 0x102_0001_6340, 0x102_0001_6354)
+  InR(a, 0x102_0001_6300, 0x102_0001_6314) || InR(a, 0x102_0001_6340, 0x102_0001_6354) ||
+  // the settings counters' pointer r2 + 0x1_62d8 (B + 0xfe00, by P's initializer 0x2e120) and P's
+  // second pointer r2 + 0x1_6320 (by 0x2dbd8), both written only on the boot path (SPEC §5.5)
+  InR(a, 0x102_0001_62d8, 0x102_0001_62e0) || InR(a, 0x102_0001_6320, 0x102_0001_6328) ||
+  // the DVD table F's pointer r2 + 0x1_62e0 (0x64_01f1_c000, by 0x2e120 at 0x2e178)
+  InR(a, 0x102_0001_62e0, 0x102_0001_62e8)
 }
 
 predicate ValidH1(h1: bv64) { h1 & !0xe000 == 0x6a_01f6_0000 }
@@ -82,6 +90,7 @@ predicate OwnedCell(o: bv16, a: bv64) {
   // (tests/pcensus.py, SPEC §5.5); not +0x604, written also without it (FINDINGS D17)
   (o & 0x2 != 0 && (InR(a, 0x164_01f1_8614, 0x164_01f1_8618) || InR(a, 0x164_01f1_8638, 0x164_01f1_8650) ||
                     InR(a, 0x164_01f1_8700, 0x164_01f1_8780))) ||
+  OwnedSet(o, a) ||
   // the state bytes D+0x34 of the two region descriptors (r2 + 0x1_6680 + 0x38·i), under the
   // paging lock 0x6920 (SPEC §4.3; their only writer, 0x2a0fc, holds it: doc/SPEC.md §5.4)
   (o & 0x80 != 0 && (a == 0x102_0001_66b4 || a == 0x102_0001_66ec)) ||
@@ -101,6 +110,18 @@ predicate OwnedCell(o: bv16, a: bv64) {
   // the hashed scratch windows of 0x33d8 (HPage: selector 1, whitening 0x74, 0x78, 0x7c, physical
   // addresses [0x4_0000, 0x2000_0000)), each under the one lock all its users hold (SPEC §5.5)
   OwnedWin(o, a)
+}
+// 0x38's settings (2026-12-06), under 0x62c4: P + 0x400-0x600, +0x680-0x700, +0x780-0x820 (ids 1,
+// 0x1c, 0x1e of 0x2e580), its count r2 + 0x1_62c8 and its per-id counters [B + 0xfe00, + 0x21);
+// and P's id table [P, P + 0x400) under 0x62f8 (0x2d990). Written at run time only under those
+// locks (tests/pcensus.py, SPEC §5.5); not +0x602 (FINDINGS D17), nor what 0x30's append writes
+// without 0x62f8 (FINDINGS D24). Opaque as OwnedWin is (H63's expected failure at 0x2de40 timed
+// out with these clauses inline, 2026-12-06); SetStore, IdStore and RangeStoreOwned reveal it.
+opaque predicate OwnedSet(o: bv16, a: bv64) {
+  (o & 0x2 != 0 && (InR(a, 0x164_01f1_8400, 0x164_01f1_8600) || InR(a, 0x164_01f1_8680, 0x164_01f1_8700) ||
+                    InR(a, 0x164_01f1_8780, 0x164_01f1_8820) ||
+                    InR(a, 0x102_0001_62c8, 0x102_0001_62cc) || InR(a, 0x176_01ee_fe00, 0x176_01ee_fe21))) ||
+  (o & 0x4 != 0 && InR(a, 0x164_01f1_8000, 0x164_01f1_8400))
 }
 // opaque: refuting a store elsewhere then never unfolds it (H63's expected failure at 0x2de40 timed
 // out with the clause inline, 2026-12-06); HViewStore reveals it
@@ -122,6 +143,9 @@ predicate OwnedRange(o: bv16, lo: bv64, n: bv64) {
   (o & 0x2000 != 0 && 0x102_0001_000c <= lo && lo <= 0x102_0001_0020 && n <= 0x102_0001_0020 - lo) ||
   (o & 0x2 != 0 && 0x164_01f1_8678 <= lo && lo <= 0x164_01f1_8680 && n <= 0x164_01f1_8680 - lo) ||
   (o & 0x2 != 0 && 0x164_01f1_8700 <= lo && lo <= 0x164_01f1_8780 && n <= 0x164_01f1_8780 - lo) ||
+  (o & 0x2 != 0 && 0x164_01f1_8780 <= lo && lo <= 0x164_01f1_8820 && n <= 0x164_01f1_8820 - lo) ||
+  (o & 0x2 != 0 && 0x164_01f1_8400 <= lo && lo <= 0x164_01f1_8600 && n <= 0x164_01f1_8600 - lo) ||
+  (o & 0x4 != 0 && 0x164_01f1_8000 <= lo && lo <= 0x164_01f1_8400 && n <= 0x164_01f1_8400 - lo) ||
   (o & 0x40 != 0 && 0x176_01ee_fc00 <= lo && lo <= 0x176_01ee_fd40 && n <= 0x176_01ee_fd40 - lo)
 }
 // inRanges (ownedRanges o) a
@@ -206,7 +230,7 @@ predicate VByte(b: bv64) {
 // the guarantee's plain cells are none of them
 lemma StoreTNotV(h1: bv64, pc: bv64, o: bv16, b: bv64)
   requires ValidH1(h1) && StoreT(h1, pc, o, b) ensures !VByte(b)
-{ reveal OwnedWin(); }
+{ reveal OwnedWin(); reveal OwnedSet(); }
 // nor are they stable, boot or stack cells
 lemma VByteHole(h1: bv64, lo: bv64, len: bv64, b: bv64)
   requires ValidH1(h1) && VByte(b) ensures InHole(h1, lo, len, b) && !StackR(h1, b)
@@ -670,7 +694,9 @@ ghost predicate BootFacts(m: Mem) {
   Load(m, 0x102_0001_6300, 8) == 0x8000_0300_01ef_0000 && Load(m, 0x102_0001_6308, 8) == 0x8000_0300_01ef_0150 &&
   Load(m, 0x102_0001_6310, 4) == 0x2_0000 &&
   Load(m, 0x102_0001_6340, 8) == 0x64_01f1_0000 && Load(m, 0x102_0001_6348, 8) == 0x64_01f1_0150 &&
-  Load(m, 0x102_0001_6350, 4) == 0x8000
+  Load(m, 0x102_0001_6350, 4) == 0x8000 &&
+  Load(m, 0x102_0001_62d8, 8) == 0x76_01ee_fe00 && Load(m, 0x102_0001_6320, 8) == 0x64_01f1_8000 &&
+  Load(m, 0x102_0001_62e0, 8) == 0x64_01f1_c000
 }
 lemma BootKept(h1: bv64, lo: bv64, len: bv64, m0: Mem, m: Mem)
   requires Kept(h1, lo, len, m0, m) && BootFacts(m0)
@@ -851,6 +877,12 @@ lemma FrameLoadEnv4(h1: bv64, r1: bv64, k: bv64, a: bv64, m: Mem, m': Mem)
 // assumed routine
 // free memory below real address 2^40 is a BufOK range (the handlers' memcpy calls: in their
 // VCs Z3 does not unfold BufOK by itself, 2026-12-03)
+// a raw range (bit 63) low in the real address space, of any length below 2^32: free memory, the
+// kernel's (A3); 0x75's table build encrypts up to 4 GB past the kernel's buffer (FINDINGS D25)
+lemma RawBufW(h1: bv64, own: bv16, d: bv64, n: bv64)
+  requires d >> 63 == 1 && d & 0x7fff_ffff_ffff_ffff < 0x2_0000_0000 && n <= 0x1_0000_0000
+  ensures RangeFree(h1, d, n) && RealAddr(d) + n <= 0x100_0000_0000 && BufOK(h1, own, d, n)
+{ reveal RangeFree(); }
 lemma FreeBuf(h1: bv64, own: bv16, d: bv64, n: bv64)
   requires RangeFree(h1, d, n) && RealAddr(d) + n <= 0x100_0000_0000
   ensures BufOK(h1, own, d, n)
@@ -928,7 +960,7 @@ lemma {:isolate_assertions} RangeStoreOwned(h1: bv64, d: bv64, n: bv64, ea: bv64
   requires ValidH1(h1) && RangeOwnedE(own, d, n) && ea - d < n && sz <= n - (ea - d)
   ensures StoreOK(h1, pc, own, RealAddr(d), n, RealAddr(ea), sz)
 {
-  reveal StoreOK();
+  reveal StoreOK(); reveal OwnedSet();
   var lo := RealAddr(d); var x := RealAddr(ea);
   assert lo == d + 0x100_0000_0000;
   assert ea < 0x100_0000_0000;
@@ -1002,6 +1034,31 @@ lemma MirrorStore(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, a: bv64, n
 lemma MirrorRange(own: bv16)
   requires own & 2 != 0
   ensures RangeOwnedE(own, 0x64_01f1_8700, 0x80)
+{ }
+
+// a store to a cell of 0x62c4 (bit 0x2) with it held: 0x2e580's settings in P, its count r2 +
+// 0x1_62c8 and its per-id counters B + 0xfe00 + id (OwnedCell)
+lemma SetStore(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, a: bv64, n: bv64)
+  requires ValidH1(h1) && own & 2 != 0 && 1 <= n <= 8
+  requires (0x164_01f1_8400 <= a && a <= 0x164_01f1_8600 - n) || (0x164_01f1_8678 <= a && a <= 0x164_01f1_8820 - n) ||
+           (a == 0x102_0001_62c8 && n <= 4) || (0x176_01ee_fe00 <= a && a <= 0x176_01ee_fe21 - n)
+  ensures StoreOK(h1, pc, own, lo, len, a, n)
+{ reveal StoreOK(); reveal OwnedSet(); }
+// a store to P's id table [P, P + 0x400) with 0x62f8 (bit 0x4) held
+lemma IdStore(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, a: bv64, n: bv64)
+  requires ValidH1(h1) && own & 4 != 0 && 1 <= n <= 8 && 0x164_01f1_8000 <= a && a <= 0x164_01f1_8400 - n
+  ensures StoreOK(h1, pc, own, lo, len, a, n)
+{ reveal StoreOK(); reveal OwnedSet(); }
+// the settings of 0x2e580 in P are intervals of cells of 0x62c4, P's id table of 0x62f8
+lemma SetRange(own: bv16, d: bv64, n: bv64)
+  requires own & 2 != 0
+  requires (0x64_01f1_8400 <= d && d <= 0x64_01f1_8600 && n <= 0x64_01f1_8600 - d) ||
+           (0x64_01f1_8780 <= d && d <= 0x64_01f1_8820 && n <= 0x64_01f1_8820 - d)
+  ensures RangeOwnedE(own, d, n)
+{ }
+lemma IdRange(own: bv16, d: bv64, n: bv64)
+  requires own & 4 != 0 && 0x64_01f1_8000 <= d && d <= 0x64_01f1_8400 && n <= 0x64_01f1_8400 - d
+  ensures RangeOwnedE(own, d, n)
 { }
 
 lemma FlagStore(h1: bv64, pc: bv64, own: bv16, lo: bv64, len: bv64, a: bv64)

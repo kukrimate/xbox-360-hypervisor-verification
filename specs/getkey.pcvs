@@ -46,6 +46,8 @@ routine KeyHmac @ 0x3620
   requires r2 == 0x2_0000_0000 && 0x6b0 <= r1 - h1 && r1 - h1 <= 0x1f00
   requires r4 - r1 <= 0x200 && r4 - h1 <= 0x1ee0
   frame    0x130
+  isolate   # batched, a goal reached the solver's limits in two corpus runs (2026-12-06); each
+           # assertion alone is small (KeyHmac: at most 7.7M)
   buffer   -0xe0 0xb4   # the HMAC context (r1 + 0x50, 0xb0 bytes), then the canary
   hole     RealAddr(r1 - 0x4b0), 0x4b0 + (r4 - r1) + 0x14   # its callees' stack up through the MAC
   reveal   RealAddr, ValidH1, StackR, InR
