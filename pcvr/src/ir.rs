@@ -140,6 +140,11 @@ pub struct Contract {
     /// `stack2`: its requires put hole2 in the caller's stack, so a call states its containment
     /// by HoleInStack, as for the first hole (doc/pcvr-design.md §16)
     pub stack2: bool,
+    /// r1 - h1 at the entry, when the requires fix it (`r1 == h1 + 0x...`): a routine that
+    /// implements the contract has its hole at a constant offset from r1 (emit.rs, `geom`)
+    pub r1h1: Option<i64>,
+    /// it keeps own (no `ghost` line: ensures own == own_0); a cut follows own through it
+    pub keeps_own: bool,
 }
 
 /// every variable a statement list reads, and every one it writes

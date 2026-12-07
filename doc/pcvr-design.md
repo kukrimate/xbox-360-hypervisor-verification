@@ -1152,6 +1152,70 @@ Each cut's invariants: `r1 == r1_0 - 0x350`, `(LPCR ^ LPCR_0) & !0x2 == 0` and
   make costs repeatable: c4718's fact took 247M, over 400M and 253M in three runs, c4634's
   largest goal 207M and 395M in two.
 
+### 21. Verification cost: what pcvr decides, small methods, batched queries (2026-12-07)
+A full corpus had grown to ~4 h on 2 x 12 cores (~16 h on the reduced machine of 8 cores). Per-goal
+logs (`--log-format json`) of KeyHmac, FMake and H41, and CPU sampled per process, located the cost.
+Z3's search was a small part throughout; the time was fixed costs paid per query and per method:
+- **A fresh Z3 per query** (`/restartProver`): each re-read the background. Off, FMake took 211
+  instead of 410 core-seconds at 6 cores, same verdicts (resource counts 133M vs 136M in all).
+  run.sh now restarts only with `RESTART=1`.
+- **Boogie's work per method before the first goal**, single-threaded, grows faster than the method:
+  one goal of FMake (608 generated lines) took 22 s, of H41 (1601) 163 s (110 s of it pruning:
+  `/prune:0` 51 s, but every query then carries all axioms; FMake: 158 instead of 94 s). §20 saw
+  the same on H36.
+- **Every query re-reads the whole method.** With `isolate_assertions` each assertion is a query of
+  the whole method: H41's mean goal took 1.34 s uncut, 0.48 s in pieces of a third of the size.
+- **Goals that are not questions:** constant conversions, shift amounts, split points, facts
+  asserted twice.
+
+The changes, each measured on these routines with the same verdicts:
+1. **Stack geometry decided by pcvr** (SPEC A17). The stack analysis knows r1 at each call as
+   entry r1 + c (`slots::promote` returns it). With the routine's hole at a constant offset
+   (`RealAddr(r1_0 ± c)`, or from h1 with r1 - h1 fixed by the requires, `Contract::r1h1`) and a
+   callee's hole `RealAddr(r1 ± c)` of constant size, pcvr checks containment and disjointness as
+   integers and emits `HoleIn`, `Clear`, `N_Args` and the lifted slot's address as assumptions;
+   else the goals as before. Each method asserts `HoleInStk` once.
+2. **Environment steps only where observable.** An instruction that touches only registers, its
+   lifted slots and its frame commutes with the other threads' steps (they keep this thread's
+   stack), so the step after it merges with the next (Lipton's reduction; `Rely` and `StackKeepX`
+   compose: `EnvMerge`, lib/Lift.dfy). `bb::env_points` keeps a step after the entry, after loads
+   and stores of other memory, calls, lock steps and unmodelled operations, and before an
+   instruction whose hint names `mem_pre`. Corpus: 11866 -> 2055 steps.
+3. **No conversion or shift-amount goals.** A constant is a bare literal where an operand types it,
+   else a typed let `(var c_: bv64 := C; c_)` (probe/letk.dfy: no goal; `(C as bv64)` was one each,
+   65241 in the corpus). A shift by a constant k is a divide or multiply by 2^k (`ops::shr_k`,
+   `shl_k`; two goals each before; exact, probe/shiftk.dfy proves all 128 cases). `1 as bv64` in
+   the compare templates is the constant `B1` (lib/Pcode.dfy).
+4. **Automatic cut points** (`cutplace.rs`; `PCVR_CUT_EVERY`, default 60 instructions, routines of
+   120 or more). Bottom-up over the instructions: an instruction's region is itself and its
+   successors' regions up to the cuts, the code its piece holds (shared exits included); when it
+   reaches 60 and the instruction is a block start in no cycle and not a loop head, it is a cut.
+   Spacing 40 made larger files (each cut carries facts: H39's pieces over 1100 lines); 60 gives
+   255 files of at most ~1000 lines (Refill: its loops are not cut).
+5. **What crosses a cut, carried without spec lines.** Besides items 1-5 of §20:
+   6. a value a call above defines: the callee's postconditions, as `NAME_Ens(args, results)`, a
+      predicate every contract now has (the conjunction of its `ensures`). The head proves it from
+      the call's own ensures (`by { reveal NAME_Ens; }`). Followed through `own` (a lock taken
+      above), not `mem` (that would pull in every call).
+   7. a φ whose operands all reach one earlier value v through copies, calls that keep it (`own`:
+      no `ghost` line; a register: `saves`) and other such φs: `x == v`.
+   A cut no longer assumes `own == own_0` (false once a lock is taken above it); a `ghost` line
+   still states it. Each carried fact is a precondition of the piece, which the call checks: no
+   new trusted step. H41's hand cuts first failed 20 goals, all facts of Lock and HPage; with 6
+   and 7, none, and with automatic cuts none, without the spec's `invariant r1 == ...`.
+6. **Batched per basic block.** In small pieces `isolate_assertions` only multiplies the fixed cost
+   per query: H41_c5e6c took 118 s (609 queries, ~300 core-s) isolated, 17.5 s (26 queries, 16
+   core-s) per block, 171 s as one query. H41's `isolate` is gone; the other specs' stay (each
+   from a measured blow-up), and isolated the split points (`{:split_here}`, 507 trivial queries of
+   H41's 3630) and the cut facts asserted before the call it checks anyway (499) are not emitted.
+7. **The verdict cache** (tests/corpus.py): a routine is re-verified only when its fingerprint (its
+   file, everything it includes, run.sh, the limits) changes. Time-outs are not cached; `FULL=1`
+   ignores it. Expected failures compare by routine and pc, not by piece.
+
+H41 in all: 840 s uncut (2213 goals, the largest 255.8M) -> 71 s in seven automatic pieces, three
+at a time on 4 cores each. Tried and dropped: lemma preconditions as implications (KeyHmac 29 ->
+49 s); a whole piece as one query (above).
+
 ## What `pcv.py` features carry over
 
 All of them: the spec language (minus `slots`, plus slot names in invariants), `frame`, `writes`,

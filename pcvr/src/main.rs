@@ -11,6 +11,7 @@
 //!
 //! Specs are translated in order; a routine may call (by contract) those translated before it.
 mod bb;
+mod cutplace;
 mod emit;
 mod interp;
 mod ir;
@@ -104,13 +105,23 @@ fn run() -> pcode::Res<()> {
             };
             // what a call changes, for the stack analysis: the callee's outputs but those it restores
             let outs = |c: &str| contracts.get(c).map(|k| k.outs.iter().filter(|x| !k.saves.contains(x)).cloned().collect()).unwrap_or_default();
-            let (cfg, slots) = slots::promote(&cfg, frame, lift_slots, &r.buffers, &outs);
+            let (cfg, slots, r1_at) = slots::promote(&cfg, frame, lift_slots, &r.buffers, &outs);
             let mut parts: Vec<(String, String, Vec<String>)> = vec![];
             let mut head_cuts: Vec<String> = vec![];
             let (text, contract) = if segments {
                 legacy::gen(&prog, &r, &cfg, &slots, &contracts, &opts)?
             } else {
-                let (t, c, st) = emit::gen(&prog, &r, &cfg, &slots, &contracts, &opts)?;
+                // automatic cut points (cutplace.rs; PCVR_CUT_EVERY instructions, 0: none)
+                let every: usize = std::env::var("PCVR_CUT_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+                let mut r = r.clone();
+                if every > 0 {
+                    let fixed: std::collections::BTreeSet<u64> = r.cuts.iter().map(|&a| pcode::ea_of(a)).collect();
+                    for a in cutplace::place(&cfg, &fixed, every, 2 * every) {
+                        r.cuts.push(a);
+                        r.loops.entry(a).or_default();
+                    }
+                }
+                let (t, c, st) = emit::gen(&prog, &r, &cfg, &slots, &r1_at, &contracts, &opts)?;
                 println!("{}: {} blocks, {} values, {} φs after opt", r.name, st.blocks, st.values, st.phis);
                 for w in &st.lint {
                     println!("{}: lint: {w}", r.name);

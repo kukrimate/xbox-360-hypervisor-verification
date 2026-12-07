@@ -28,6 +28,42 @@ fn hole_facts(x: &str, n: &str, y: &str, m: &str) -> String {
     format!("assert ({y}) - h1 < 0x2000 && ({m}) <= 0x2000 - (({y}) - h1) && ({x}) - ({y}) <= ({m}) && ({n}) <= ({m}) - (({x}) - ({y}));  // StackHoleOK's facts")
 }
 
+/// Stack geometry decided by pcvr (doc/pcvr-design.md, Stack geometry; user, 2026-12-07): the
+/// offset c of `RealAddr(BASE)`, `RealAddr(BASE - 0xc)` or `RealAddr(BASE + 0xc)` from BASE.
+fn off_of(t: &str, base: &str) -> Option<i64> {
+    let x = t.trim().strip_prefix("RealAddr(")?.strip_suffix(')')?.trim();
+    let r = x.strip_prefix(base)?.trim();
+    if r.is_empty() {
+        return Some(0);
+    }
+    let (neg, n) = if let Some(n) = r.strip_prefix('-') { (true, n) } else { (false, r.strip_prefix('+')?) };
+    let n = n.trim();
+    if n.contains(|ch: char| ch.is_whitespace() || ch == '(' || ch == ')') {
+        return None;
+    }
+    let v = crate::legacy::parse_num(n)? as i64;
+    Some(if neg { -v } else { v })
+}
+/// r1 - h1 fixed by a requires (`r1 == h1 + 0xC`, as the handlers' contract states)
+pub fn r1h1_of(reqs: &[String]) -> Option<i64> {
+    reqs.iter().find_map(|q| {
+        let i = q.find("r1 == h1 + ")?;
+        if i > 0 && q[..i].chars().last().is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
+            return None;
+        }
+        let t: String = q[i + "r1 == h1 + ".len()..].chars().take_while(|ch| ch.is_ascii_hexdigit() || *ch == 'x' || *ch == '_').collect();
+        crate::legacy::parse_num(&t).map(|v| v as i64)
+    })
+}
+/// [a, a + n) inside [lo, lo + len), as integers
+fn iv_in(a: i64, n: u64, lo: i64, len: u64) -> bool {
+    a >= lo && (a as i128) + (n as i128) <= (lo as i128) + (len as i128)
+}
+/// [a, a + n) and [b, b + m) disjoint, as integers
+fn iv_apart(a: i64, n: u64, b: i64, m: u64) -> bool {
+    (a as i128) + (n as i128) <= b as i128 || (b as i128) + (m as i128) <= a as i128
+}
+
 fn real_arg(t: &str) -> Option<&str> {
     let x = t.trim().strip_prefix("RealAddr(")?.strip_suffix(')')?;
     // the parentheses balance inside: the outer pair is RealAddr's own
@@ -78,12 +114,32 @@ impl R<'_> {
                 _ => unreachable!(),
             },
             E::Fun(n, a) => format!("{n}({})", a.iter().map(|x| self.e(x)).collect::<Vec<_>>().join(", ")),
+            // a full-width shift by a constant: ops::shr_k / shl_k (no shift-amount goals)
+            E::Op(Opk::Bin(o @ (">>" | "<<"), 8), a) if matches!(a[1], E::Const(c) if c < 64) => {
+                let E::Const(c) = a[1] else { unreachable!() };
+                if *o == ">>" { ops::shr_k(&self.e(&a[0]), c) } else { ops::shl_k(&self.e(&a[0]), c) }
+            }
             E::Op(Opk::Bin("+", 8), a) if matches!(a[1], E::Const(c) if c >= 1 << 63) => {
                 let E::Const(c) = a[1] else { unreachable!() };
                 format!("({} - {})", self.e(&a[0]), ops::konst(0u64.wrapping_sub(c)))
             }
             E::Op(k, a) => {
-                let a: Vec<String> = a.iter().map(|x| self.e(x)).collect();
+                // a constant operand: a plain literal where the other operand types it (a binary
+                // op, a full-width compare); inside the masking templates `(c as bv64)`, which a
+                // bare literal would leave an int (ops::konst)
+                let typed = |i: usize| {
+                    let partner = a.len() == 2 && !matches!(a[1 - i], E::Const(_));
+                    partner && (matches!(k, Opk::Bin(..)) || matches!(k, Opk::Cmp(_, s) if *s >= 8))
+                };
+                let a: Vec<String> = a
+                    .iter()
+                    .enumerate()
+                    .map(|(i, x)| match x {
+                        // typed by a let: `(c as bv64)` is a range-check goal, the let none (probe/letk.dfy)
+                        E::Const(c) if !typed(i) => format!("(var c_: bv64 := 0x{c:x}; c_)"),
+                        _ => self.e(x),
+                    })
+                    .collect();
                 match *k {
                     Opk::Trunc(s) => ops::trunc(s, &a[0]),
                     Opk::Bin(o, s) => ops::bin(o, s, &a[0], &a[1]),
@@ -156,8 +212,17 @@ struct W<'a> {
     env_in: BTreeMap<String, String>,
     /// it calls a `stackargs` contract (frame stores then state the value they store)
     stackargs: bool,
+    /// the routine is verified with `isolate_assertions`
+    isolate: bool,
     /// the lifted slots and their sizes (a callee's hole must miss each one live after the call)
     slot_n: BTreeMap<i64, u64>,
+    /// r1 at each call, as entry r1 + k, by instruction address (the stack analysis)
+    r1_at: BTreeMap<u64, i64>,
+    /// the instruction being rendered (its `// @0x..` comment)
+    pc: u64,
+    /// the routine's hole start as entry r1 + c (from `RealAddr(r1_0 ± c)`, or `RealAddr(h1 + a)`
+    /// with r1 - h1 fixed by the requires)
+    hole_off: Option<i64>,
     /// loads rendered as an arbitrary value (`havoc`), by image offset
     havoc: Vec<u64>,
     /// value-checked stores (`vstore`), by image offset
@@ -235,6 +300,17 @@ impl W<'_> {
         format!("{}  // hint", spec_text(&t, xs))
     }
     fn line(&mut self, ind: usize, s: String) {
+        // isolated (`isolate_assertions`): every assertion is its own query already, so the split
+        // points are only trivial queries of their own (H41: 507 of 3630 goals; §21)
+        let s = if self.isolate && s.contains("assert {:split_here} true;") {
+            let k: Vec<&str> = s.lines().filter(|x| x.trim() != "assert {:split_here} true;").collect();
+            if k.is_empty() {
+                return;
+            }
+            k.join("\n")
+        } else {
+            s
+        };
         self.out.push(format!("{}{s}", "  ".repeat(ind)));
     }
 
@@ -242,7 +318,12 @@ impl W<'_> {
         let (hl, hn, nn) = (self.hl.clone(), self.hn.clone(), self.n.clone());
         let e = |w: &Self, x: &E<SV>| w.r.e(x);
         match s {
-            S::Comment(c) => self.line(ind, format!("// {c}")),
+            S::Comment(c) => {
+                if let Some(x) = c.strip_prefix("@0x").and_then(|t| t.split(':').next()).and_then(|t| u64::from_str_radix(t, 16).ok()) {
+                    self.pc = x;
+                }
+                self.line(ind, format!("// {c}"))
+            }
             S::Split => self.line(ind, "assert {:split_here} true;".into()),
             S::Set(x, v) => {
                 if !self.r.inl.contains_key(x) {
@@ -351,7 +432,10 @@ impl W<'_> {
                 self.line(ind, l)
             }
             S::Assert(c, why) => {
-                let l = format!("assert {};  // {why}", self.r.cond(c));
+                // a lifted slot's address is the stack analysis's own result (stack.rs): decided by
+                // pcvr, an assumption (user, 2026-12-07); other asserts stay goals
+                let kw = if *why == "the lifted slot" { "assume {:axiom}" } else { "assert" };
+                let l = format!("{kw} {};  // {why}", self.r.cond(c));
                 self.line(ind, l)
             }
             S::In(x, p, _) => {
@@ -369,6 +453,24 @@ impl W<'_> {
                 let (mem_in, mem_out) = (name(params.last().unwrap()), name(outs.last().unwrap()));
                 let args: Vec<String> = params.iter().map(name).collect();
                 let outs: Vec<String> = outs.iter().map(name).collect();
+                // Stack geometry pcvr decides (user, 2026-12-07): with r1 here = entry r1 + rk (the
+                // stack analysis) and the holes at constant offsets, containment and disjointness are
+                // integer facts, checked here and emitted as assumptions (sound by GeomHole,
+                // GeomClear, GeomApart in lib/Lift.dfy, given HoleInStk asserted at the entry). A
+                // check that fails or cannot be made leaves the goal as before.
+                let routine = self.hole_off.zip(crate::legacy::parse_num(&hn));
+                let rk = self.r1_at.get(&self.pc).copied();
+                let iv = |lo: &str, len: &str| -> Option<(i64, u64)> {
+                    let (rlo, rn) = routine?;
+                    let a = rk? + off_of(lo, "r1")?;
+                    let n = crate::legacy::parse_num(len)?;
+                    iv_in(a, n, rlo, rn).then_some((a, n))
+                };
+                // a callee with no hole (0, 0) needs nothing of ours (GeomNone)
+                let none1 = c.hole.0.trim() == "0" && c.hole.1.trim() == "0";
+                let g1 = iv(&c.hole.0, &c.hole.1);
+                let g2 = c.hole2.as_ref().filter(|_| c.stack2).and_then(|(a, b)| iv(a, b));
+                let slot_ok = |k: i64| routine.is_some_and(|(rlo, rn)| iv_in(k, self.slot_n[&k], rlo, rn));
                 let l = vec![
                     "{".to_string(),
                     format!("  var c_lo: bv64 := {}; var c_len: bv64 := {};", h(&c.hole.0), h(&c.hole.1)),
@@ -379,6 +481,8 @@ impl W<'_> {
                     // a stack hole inside the routine's: its containment by EA arithmetic (HoleInStack)
                     // (otherwise HoleInQ: the containment as a quantified goal, as before)
                     match (real_arg(&c.hole.0).filter(|x| x.starts_with("r1")), real_arg(&hl)) {
+                        _ if g1.is_some() => format!("  assume {{:axiom}} HoleIn(h1, c_lo, c_len, {hl}, {hn});  // pcvr: the callee's hole lies in ours (GeomHole)"),
+                        _ if none1 => format!("  assume {{:axiom}} HoleIn(h1, c_lo, c_len, {hl}, {hn});  // pcvr: the callee has no hole (GeomNone)"),
                         (Some(x), Some(y)) => {
                             let a = format!("h1, {}, c_len, {y}, {hn}", h(x));
                             format!("  {}\n  assert StackHoleOK({a}) by {{ reveal StackHoleOK(); }} HoleInStack({a});", hole_facts(&h(x), "c_len", y, &hn))
@@ -387,6 +491,7 @@ impl W<'_> {
                     },
                     // a `stack2` contract's second hole, likewise
                     match (c.hole2.as_ref().filter(|_| c.stack2).and_then(|(a, _)| real_arg(a)), real_arg(&hl)) {
+                        _ if g2.is_some() => format!("  assume {{:axiom}} HoleIn(h1, c_lo2, c_len2, {hl}, {hn});  // pcvr: the callee's hole lies in ours (GeomHole)"),
                         (Some(x), Some(y)) => {
                             let a = format!("h1, {}, c_len2, {y}, {hn}", h(x));
                             format!("  {}\n  assert StackHoleOK({a}) by {{ reveal StackHoleOK(); }} HoleInStack({a});", hole_facts(&h(x), "c_len2", y, &hn))
@@ -398,7 +503,15 @@ impl W<'_> {
                     // checked before it (after it, with the callee's memory effect in context, it was
                     // heavy-tailed: FMake 0x26774 6.7-159M by seed, FLoad 0x264e0 a time-out)
                     match c.stackargs {
-                        Some((k, sn)) if self.lifted => format!("  assert {nn}_Args({}, 0x{sn:x}, r1_0);  // the stack arguments it reads are not lifted", h(&format!("RealAddr(r1 + 0x{k:x})"))),
+                        Some((k, sn)) if self.lifted => {
+                            let q = format!("RealAddr(r1 + 0x{k:x})");
+                            let decided = iv(&q, &format!("0x{sn:x}")).is_some_and(|(a, n)| self.slot_n.iter().all(|(&s, &m)| slot_ok(s) && iv_apart(a, n, s, m)));
+                            if decided {
+                                format!("  assume {{:axiom}} {nn}_Args({}, 0x{sn:x}, r1_0);  // pcvr: the stack arguments it reads are not lifted (GeomApart)", h(&q))
+                            } else {
+                                format!("  assert {nn}_Args({}, 0x{sn:x}, r1_0);  // the stack arguments it reads are not lifted", h(&q))
+                            }
+                        }
                         _ => String::new(),
                     },
                     format!("  {} := {cn}(h1, {}, {});  // by contract", outs.join(", "), name(ret), args.join(", ")),
@@ -418,14 +531,23 @@ impl W<'_> {
                     // covers is not read again before it is written)
                     if self.lifted && !live.is_empty() {
                         let holes: &[(&str, &str)] = if c.hole2.is_some() { &[("c_lo", "c_len"), ("c_lo2", "c_len2")] } else { &[("c_lo", "c_len")] };
+                        let gs = [g1, if c.hole2.is_some() { g2 } else { None }];
                         let each: Vec<String> = live
                             .iter()
-                            .flat_map(|k| holes.iter().map(move |(lo, len)| (k, lo, len)))
-                            .map(|(k, lo, len)| format!("Clear({lo}, {len}, RealAddr(r1_0 {} 0x{:x}), 0x{:x})", if *k < 0 { "-" } else { "+" }, k.unsigned_abs(), self.slot_n[k]))
+                            .flat_map(|k| holes.iter().enumerate().map(move |(i, (lo, len))| (k, i, lo, len)))
+                            .map(|(k, i, lo, len)| {
+                                let e = format!("Clear({lo}, {len}, RealAddr(r1_0 {} 0x{:x}), 0x{:x})", if *k < 0 { "-" } else { "+" }, k.unsigned_abs(), self.slot_n[k]);
+                                // decided: the slot in our hole and apart from the callee's (GeomClear)
+                                if (i == 0 && none1 && (1..=8).contains(&self.slot_n[k])) || gs[i].is_some_and(|(a, n)| slot_ok(*k) && iv_apart(a, n, *k, self.slot_n[k])) {
+                                    format!("  assume {{:axiom}} {e};  // pcvr: a live slot lies outside the callee's hole (GeomClear)")
+                                } else {
+                                    // one assert each: as one conjunction, Z3 times out on frames with many
+                                    // live slots (0x2d7a8: ten facts, each instant alone; doc/pcvr-design.md §11)
+                                    format!("  assert {e};  // a live slot lies outside the callee's hole")
+                                }
+                            })
                             .collect();
-                        // one assert each: as one conjunction, Z3 times out on frames with many
-                        // live slots (0x2d7a8: ten facts, each instant alone; doc/pcvr-design.md §11)
-                        each.iter().map(|e| format!("  assert {e};  // a live slot lies outside the callee's hole")).collect::<Vec<_>>().join("\n")
+                        each.join("\n")
                     } else {
                         String::new()
                     },
@@ -568,7 +690,13 @@ impl W<'_> {
                 // batch, which was heavy-tailed: §20); the call then has them all
                 for x in &facts {
                     self.line(ind, "assert {:split_here} true;".into());
-                    self.line(ind, format!("assert {x};  // the cut's precondition"));
+                    match x.split_once("_Ens(") {
+                        Some((cn, _)) if !cn.contains(' ') => self.line(ind, format!("assert {x} by {{ reveal {cn}_Ens; }}  // the cut's precondition: the call's ensures")),
+                        // isolated, the call checks each of its preconditions alone: asserting
+                        // them before it too was a second query per fact (H41: 499 goals; §21)
+                        _ if self.isolate => {}
+                        _ => self.line(ind, format!("assert {x};  // the cut's precondition")),
+                    }
                 }
                 self.line(ind, "assert {:split_here} true;".into());
                 let l = format!("{} := {m}({}{});", self.outs_d, self.base_args, args.iter().map(|a| format!(", {a}")).collect::<String>());
@@ -744,7 +872,7 @@ pub struct Stats {
     pub head_cuts: Vec<String>,
 }
 
-pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &BTreeMap<String, Contract>, _o: &Opts) -> Res<(String, Contract, Stats)> {
+pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], r1_at: &BTreeMap<u64, i64>, contracts: &BTreeMap<String, Contract>, _o: &Opts) -> Res<(String, Contract, Stats)> {
     let n = &r.name;
     let lifted = !slots.is_empty();
     // the registers: read, written, mentioned (as legacy.rs)
@@ -866,13 +994,20 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     let at_exit = |e: &str| subst(e, |w| if fset.contains(w) && !wset.contains(w) { Some(format!("{w}_0")) } else { None });
     let hole = r.hole.clone().unwrap_or(("0".into(), "0".into()));
     let (hl, hn) = (at_entry(&hole.0), at_entry(&hole.1));
+    let r1h1 = r1h1_of(&r.requires).or_else(|| r.implements.as_ref().and_then(|cn| contracts.get(cn)).and_then(|c| c.r1h1));
+    let hole_off = off_of(&hl, "r1_0").or_else(|| Some(off_of(&hl, "h1")? - r1h1?));
     // flatten
     let loops: BTreeMap<u64, Vec<String>> = r
         .loops
         .iter()
         .map(|(a, l)| {
             let mut v = l.inv.clone();
-            v.push(l.ghost.clone().unwrap_or("own == own_0".into()));
+            // at a cut, own is carried by the calls' postconditions (6), not assumed unchanged
+            match (&l.ghost, r.cuts.contains(a)) {
+                (Some(g), _) => v.push(g.clone()),
+                (None, false) => v.push("own == own_0".into()),
+                (None, true) => {}
+            }
             (ea_of(*a), v)
         })
         .collect();
@@ -1053,6 +1188,8 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     let cutset: BTreeSet<usize> = cut_blocks.iter().copied().collect();
     let mut defblk: BTreeMap<SV, usize> = BTreeMap::new();
     let mut setdef: BTreeMap<SV, E<SV>> = BTreeMap::new();
+    #[allow(clippy::type_complexity)]
+    let mut calldef: BTreeMap<SV, (String, SV, Vec<SV>, Vec<SV>)> = BTreeMap::new();
     for (bi, b) in fo.blocks.iter().enumerate() {
         for p in &b.phis {
             defblk.insert(p.0.clone(), bi);
@@ -1066,7 +1203,51 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
             if let S::Set(x, e) = st {
                 setdef.insert(x.clone(), e.clone());
             }
+            if let S::Call { name: cn, ret, params, outs, .. } = st {
+                for o in outs {
+                    calldef.insert(o.clone(), (cn.clone(), ret.clone(), params.clone(), outs.clone()));
+                }
+            }
         }
+    }
+    let mut phidef: BTreeMap<SV, Vec<SV>> = BTreeMap::new();
+    for b in &fo.blocks {
+        for (x, ops) in &b.phis {
+            phidef.insert(x.clone(), ops.clone());
+        }
+    }
+    // 7: the earlier value v a value equals, through copies, calls that keep it (own: no `ghost`;
+    // a register: `saves`) and φs whose operands all reach one v. A cut then carries x == v (the
+    // head proves it), and v's own facts (6)
+    fn root_of(v: &SV, calldef: &BTreeMap<SV, (String, SV, Vec<SV>, Vec<SV>)>, setdef: &BTreeMap<SV, E<SV>>, phidef: &BTreeMap<SV, Vec<SV>>, contracts: &BTreeMap<String, Contract>, seen: &mut BTreeSet<SV>) -> SV {
+        if !seen.insert(v.clone()) {
+            return v.clone();
+        }
+        if let Some((cn, _, ps, os)) = calldef.get(v) {
+            let Some(c) = contracts.get(cn) else { return v.clone() };
+            let i = os.iter().position(|o| o == v).unwrap();
+            let from = if i < c.outs.len() {
+                match c.params.iter().position(|p| *p == c.outs[i]) {
+                    Some(j) if c.saves.contains(&c.outs[i]) => ps[j].clone(),
+                    _ => return v.clone(),
+                }
+            } else if i == c.outs.len() && c.keeps_own {
+                ps[ps.len() - 2].clone()
+            } else {
+                return v.clone();
+            };
+            return root_of(&from, calldef, setdef, phidef, contracts, seen);
+        }
+        if let Some(E::Var(y)) = setdef.get(v) {
+            return root_of(y, calldef, setdef, phidef, contracts, seen);
+        }
+        if let Some(ops) = phidef.get(v) {
+            let rs: BTreeSet<SV> = ops.iter().filter(|o| *o != v).map(|o| root_of(o, calldef, setdef, phidef, contracts, &mut seen.clone())).collect();
+            if rs.len() == 1 {
+                return rs.into_iter().next().unwrap();
+            }
+        }
+        v.clone()
     }
     // a cut's parameters are named in its caller (the call's arguments, the facts asserted before
     // it): never inlined, to a fixpoint (inlining less only changes which values are named)
@@ -1188,10 +1369,39 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
                 if !seen.insert(x.clone()) {
                     continue;
                 }
-                let Some(e) = setdef.get(&x) else { continue };
+                // 7: a φ (here or at a join above) equal to one earlier value
+                if phidef.contains_key(&x) && !matches!(x.0, V::Mem) && defblk.get(&x).is_some_and(|&b| b == root || dominates(b, root)) {
+                    let v = root_of(&x, &calldef, &setdef, &phidef, contracts, &mut BTreeSet::new());
+                    if v != x && (is_entry(&v) || defblk.get(&v).is_some_and(|&b| b != root && dominates(b, root))) {
+                        facts.push(format!("{} == {}", name(&x), rf.e(&E::Var(v.clone()))));
+                        if !is_entry(&v) {
+                            params.insert(v.clone());
+                            work.push(v);
+                        }
+                    }
+                    continue;
+                }
                 if defblk.get(&x).is_none_or(|&b| b == root || !dominates(b, root)) {
                     continue;
                 }
+                // 6: a call's result: the callee's postconditions, over the call's arguments and
+                // results (its own, kept transitively: a lock taken above; its mem, not: that would
+                // pull in every call before the cut)
+                if let Some((cn, ret, ps, os)) = calldef.get(&x) {
+                    let all: Vec<String> = std::iter::once(name(ret)).chain(ps.iter().chain(os.iter()).map(|v| rf.e(&E::Var(v.clone())))).collect();
+                    let f = format!("{cn}_Ens(h1, {})", all.join(", "));
+                    if !facts.contains(&f) {
+                        facts.push(f);
+                        for v in std::iter::once(ret).chain(ps.iter()).chain(os.iter()).filter(|v| !is_entry(v)) {
+                            params.insert(v.clone());
+                            if !matches!(v.0, V::Mem) {
+                                work.push(v.clone());
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let Some(e) = setdef.get(&x) else { continue };
                 facts.push(format!("{} == {}", name(&x), rf.e(e)));
                 defined.insert(x.clone());
                 let mut vs = BTreeSet::new();
@@ -1240,7 +1450,11 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         writes: r.writes.as_ref().map(|(d, x)| (at_entry(d), at_entry(x))),
         lifted,
         slot_n: slots.iter().copied().collect(),
+        r1_at: r1_at.clone(),
+        pc: 0,
+        hole_off,
         env_in: fo.blocks.iter().flat_map(|b| b.stmts.iter()).filter_map(|s| if let S::Env { mem, out, .. } = s { Some((name(out), name(mem))) } else { None }).collect(),
+        isolate: r.isolate,
         stackargs: r.loadfacts || r.calls.iter().any(|c| contracts.get(c).is_some_and(|k| k.stackargs.is_some())),
         havoc: r.havoc.clone(),
         vstores: r.vstores.clone(),
@@ -1340,6 +1554,7 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     if r.isolate {
         h[0] = h[0].replacen("method ", "method {:isolate_assertions} ", 1);
     }
+    l.push(ens_pred(n, r.vector, &f, &written, &posts));
     let pre_end = l.len();
     l.extend(h);
     l.push("{".into());
@@ -1392,6 +1607,11 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         } else {
             l.push(format!("  KeptRefl(h1, {hl}, {hn}, mem_0);"));
         }
+        // the one goal the stack geometry pcvr decides rests on: the routine's hole lies in the
+        // stack (GeomHole, GeomClear, GeomApart in lib/Lift.dfy)
+        if let (Some(y), Some(_), true) = (real_arg(&hl), hole_off.and(crate::legacy::parse_num(&hn)), !vmem) {
+            l.push(format!("  assert HoleInStk(h1, {y}, {hn}) by {{ reveal HoleInStk; }}  // the routine's hole lies in the stack (pcvr's stack geometry rests on it)"));
+        }
         if r.implements.is_some() && !r.vector {
             // the contract's header cannot name our instructions: ret is not one of them
             l.push(format!("  assert !({});  // returns leave the routine", in_code("ret", &internal)));
@@ -1432,7 +1652,11 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
         for i in 0..r.keeps.len() {
             l.push(format!("  ghost var kp{i}: Mem := kp{i}_in;  // keep (doc/pcvr-design.md §15)"));
         }
+        let ens: Vec<String> = rg.facts.iter().filter_map(|x| x.split_once("_Ens(").map(|p| p.0)).filter(|cn| !cn.contains(' ')).map(|cn| format!("{cn}_Ens")).collect::<BTreeSet<_>>().into_iter().collect();
         l.push(rev_line.clone());
+        if !ens.is_empty() {
+            l.push(format!("  reveal {};  // the calls' ensures the cut carries (6)", ens.join(", ")));
+        }
         l.extend(prelude(rg));
         l.extend(bodies.remove(&b).unwrap());
         l.push("}".into());
@@ -1440,6 +1664,8 @@ pub fn gen(p: &Program, r: &Routine, cfg: &ir::Cfg, slots: &[Slot], contracts: &
     }
     let mentions_mem = r.requires.iter().chain(r.ensures.iter()).chain(r.ghost.iter()).any(|e| mentions_mem(e, &r.tables));
     let contract = Contract {
+        r1h1: crate::emit::r1h1_of(&r.requires),
+        keeps_own: r.ghost.is_none(),
         name: n.clone(),
         entry: cfg.entry,
         params: f.clone(),
@@ -1547,6 +1773,18 @@ fn mentions_mem(e: &str, tables: &[crate::spec::TableCall]) -> bool {
         e = e.replace(&format!("{}(mem)", t.contract), "");
     }
     idents(&e).iter().any(|w| w == "mem")
+}
+
+/// a method's postconditions as one predicate over a call's arguments and results: a cut after a
+/// call carries them (§21; the caller proves it from the call's ensures)
+fn ens_pred(n: &str, vector: bool, f: &[String], written: &[String], posts: &[String]) -> String {
+    let retp = if vector { "" } else { "ret: bv64, " };
+    format!(
+        "ghost predicate {n}_Ens(h1: bv64, {retp}{}, own_0: bv16, mem_0: Mem, {}own: bv16, mem: Mem) {{ {} }}",
+        f.iter().map(|x| format!("{x}_0: bv64")).collect::<Vec<_>>().join(", "),
+        written.iter().map(|x| format!("{x}: bv64, ")).collect::<String>(),
+        if posts.is_empty() { "true".to_string() } else { posts.iter().map(|p| format!("({p})")).collect::<Vec<_>>().join(" && ") }
+    )
 }
 
 /// a routine's header: parameters (the registers' entry values), outputs, requires, ensures.
@@ -1712,12 +1950,13 @@ pub fn gen_contract(p: &Program, r: &Routine) -> Res<(String, Contract)> {
     }
     let reqs: Vec<String> = r.requires.iter().map(|e| at_entry(e)).collect();
     let mut l = vec![format!("// Generated by pcvr from {} -- do not edit.", r.file), if r.entry != 0 { format!("// The routine at {:#x}, by contract: ASSUMED (SPEC A11), its code not verified.", r.entry) } else { format!("// The call contract {n}: assumed here, verified by each routine that implements it.") }, String::new()];
+    l.push(ens_pred(n, false, &f, &written, &posts));
     l.extend(header(n, true, false, &f, &written, &sizes, None, &reqs, &posts));
     let mentions_mem = txt.iter().any(|e| mentions_mem(e, &r.tables));
     if let Some(sa) = r.stackargs {
         stackargs_only(n, r, sa)?;
     }
-    let c = Contract { name: n.clone(), entry: crate::pcode::ea_of(r.entry), params: f, outs: written, saves: r.saves.clone(), hole, hole2: r.hole2.clone(), mentions_mem, stackargs: r.stackargs, stack2: r.stack2 };
+    let c = Contract { keeps_own: r.ghost.is_none(), r1h1: r1h1_of(&r.requires), name: n.clone(), entry: crate::pcode::ea_of(r.entry), params: f, outs: written, saves: r.saves.clone(), hole, hole2: r.hole2.clone(), mentions_mem, stackargs: r.stackargs, stack2: r.stack2 };
     Ok((l.join("\n") + "\n", c))
 }
 

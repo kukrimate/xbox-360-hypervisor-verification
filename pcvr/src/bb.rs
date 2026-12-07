@@ -200,6 +200,34 @@ struct Fl<'a> {
     info: &'a Info<'a>,
     blocks: Vec<Block<V>>,
     start: BTreeMap<u64, usize>,
+    /// the instructions after which the environment step stays (`env_points`)
+    env_at: std::collections::BTreeSet<u64>,
+}
+
+/// Environment steps only where another thread's step is observable (user, 2026-12-07): an
+/// instruction that touches only registers, its lifted slots and its frame commutes with every
+/// step of the others (they keep our stack), so the step after it moves before it and merges with
+/// the previous one (EnvMerge: Rely and StackKeepX compose; lib/Lift.dfy). The step stays after
+/// the entry instruction (so every path has one to merge into), after every instruction with a
+/// load or store of other memory, a call, a lock step or an unmodelled operation, and before an
+/// instruction whose hint names `mem_pre` (the memory before the last step).
+fn env_points(cfg: &ir::Cfg, info: &Info) -> std::collections::BTreeSet<u64> {
+    fn private(ss: &[IStmt]) -> bool {
+        ss.iter().all(|s| match s {
+            IStmt::Load { acc, .. } | IStmt::Store { acc, .. } => !matches!(acc, Access::Plain),
+            IStmt::Call(_) | IStmt::Unmodelled(_) => false,
+            IStmt::If(_, x, y) => private(x) && private(y),
+            _ => true,
+        })
+    }
+    let pre_hint = |p: &u64| {
+        cfg.insns.get(p).and_then(|x| info.hints.get(&x.off)).is_some_and(|hs| hs.iter().any(|h| h.contains("mem_pre")))
+    };
+    cfg.insns
+        .iter()
+        .filter(|(p, x)| **p == cfg.entry || OWN_STEPS.contains(p) || !private(&x.body) || x.succ.iter().any(pre_hint))
+        .map(|(p, _)| *p)
+        .collect()
 }
 
 impl Fl<'_> {
@@ -218,7 +246,9 @@ impl Fl<'_> {
         if OWN_STEPS.contains(&pc) {
             st.push(S::Set(V::Own, E::Var(V::OwnNext)));
         }
-        st.push(S::Env { own: V::Own, mem: V::Mem, out: V::Mem });
+        if self.env_at.contains(&pc) {
+            st.push(S::Env { own: V::Own, mem: V::Mem, out: V::Mem });
+        }
     }
 
     /// the statements `ss` of the instruction at `pc` into block `b`; returns the block where
@@ -345,7 +375,7 @@ fn stores(ss: &[IStmt]) -> bool {
 /// Flatten the instruction trees. Block 0 is the entry block: the slots' initial values, then a
 /// jump to the first instruction.
 pub fn flatten(cfg: &ir::Cfg, info: &Info) -> Res<Func<V>> {
-    let mut fl = Fl { cfg, info, blocks: vec![], start: BTreeMap::new() };
+    let mut fl = Fl { cfg, info, blocks: vec![], start: BTreeMap::new(), env_at: env_points(cfg, info) };
     let entry = fl.new_block();
     for &pc in cfg.insns.keys() {
         let b = fl.new_block();

@@ -20,13 +20,39 @@ pieces (H36_c4b90) took more than 37 GB at 10 cores (killed by the cgroup's OOM 
 
 A failure is reported at the instruction whose `// @0x...` comment precedes the failing line.
 """
-import os, re, subprocess, sys
+import json, os, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(H, "out")
 # in dependency order: a routine may call those before it
 SPECS = ["handler", "lock", "release", "getversion", "memset", "far", "h5d", "refill", "syscall", "helpers", "assumed", "handlers", "farstubs", "farlocks", "kbuf", "settings", "exvault", "keys", "rsa", "revoke", "revlist", "license", "imgkey", "shim", "bootldr", "update", "getkey", "dvd", "setkey"]
+
+# Verdict cache (2026-12-07). A routine's verdict is a function of its generated file, everything
+# that file includes (transitively: lib/, platform/, its callees' files, Tables.dfy), run.sh and the
+# limits; the resource limit makes it deterministic. So the corpus re-verifies a routine only when
+# that fingerprint changes: a batch costs its changed routines, not the whole corpus (a full run took
+# 4 h at 2 x 12 cores on 251 routines). Time-outs depend on the machine's speed and are never
+# cached. FULL=1 ignores the cache (and refills it).
+CACHE = os.environ.get("VCACHE", "/llm/pcv-tools/vcache")
+
+def fingerprint(f, rlimit, vtl):
+    import hashlib
+    h = hashlib.sha256()
+    for x in (open(os.path.join(H, "run.sh"), "rb").read(), rlimit.encode(), vtl.encode()):
+        h.update(hashlib.sha256(x).digest())
+    seen = set()
+    def walk(p):
+        p = os.path.realpath(p)
+        if p in seen:
+            return
+        seen.add(p)
+        t = open(p, "rb").read()
+        h.update(hashlib.sha256(t).digest())
+        for inc in re.findall(rb'^include "([^"]+)"', t, re.M):
+            walk(os.path.join(os.path.dirname(p), inc.decode()))
+    walk(f)
+    return h.hexdigest()
 
 def expected():
     exp = set()
@@ -74,6 +100,10 @@ def main():
     print("tests/Platform.dfy: " + pf.stdout.strip().splitlines()[-1])
     # a routine with cut points is a file per method (doc/pcvr-design.md §20): "NAME_cADDR: cut of NAME"
     names = re.findall(r"^(\w+): (?:\d+ instructions|contract|data tables|cut of)", tr.stdout, re.M)
+    # failures compare by routine and pc, not by piece: pcvr places cuts itself (cutplace.rs), so
+    # which piece holds a pc can change between runs (a piece's own name: NAME_cADDR)
+    base = dict(re.findall(r"^(\w+): cut of (\w+)", tr.stdout, re.M))
+    whole = lambda x: base.get(x) or re.sub(r"_c[0-9a-f]+$", "", x)
     # ONLY=A,B: verify these routines alone and compare only their expected failures, to finish a
     # run cut short over the routines whose generated files changed (a partial check, so stated)
     only = [x for x in os.environ.get("ONLY", "").split(",") if x]
@@ -87,8 +117,14 @@ def main():
     wall = os.environ.get("WALL", "10800")
     env = dict(os.environ, CORES=os.environ.get("CORES", "12"), VTL=os.environ.get("VTL", "300"), WALL=wall,
                MEM=os.environ.get("MEM", f"{112 // jobs}G"))
+    full = os.environ.get("FULL") == "1"
+    os.makedirs(CACHE, exist_ok=True)
     def verify(n):
         f = os.path.join(OUT, n + ".dfy")
+        key = os.path.join(CACHE, fingerprint(f, rlimit, env["VTL"]) + ".json")
+        if not full and os.path.exists(key):
+            c = json.load(open(key))
+            return c["line"] + " (cached)", {tuple(e) for e in c["errs"]}, c["ok"]
         r = subprocess.run(["timeout", wall, os.path.join(H, "run.sh"), f, "--resource-limit", rlimit,
                             "--progress", "Batch"], capture_output=True, text=True, env=env, cwd=OUT)
         # each goal's cost from the progress lines: Dafny's text logger aborted (SIGABRT) on 0x36's
@@ -97,8 +133,11 @@ def main():
         lines = open(f).read().split("\n")
         errs = sorted({(n, at_pc(lines, int(m))) for m in re.findall(rf"{n}\.dfy\((\d+),\d+\): Error", r.stdout)})
         summ = re.search(r"\d+ verified, \d+ errors?(, \d+ (time outs?|out of resource))*", r.stdout)
-        return (f"{n}: {summ.group(0) if summ else 'no result (exit %d)' % r.returncode}; largest {max(rc, default=0) / 1e6:.1f}M"
-                + "".join(f"; fails at {e[1]}" for e in errs)), errs, bool(summ)
+        line = (f"{n}: {summ.group(0) if summ else 'no result (exit %d)' % r.returncode}; largest {max(rc, default=0) / 1e6:.1f}M"
+                + "".join(f"; fails at {e[1]}" for e in errs))
+        if summ and "time out" not in summ.group(0):
+            json.dump({"line": line, "errs": sorted(errs), "ok": True}, open(key, "w"))
+        return line, set(errs), bool(summ)
     # JOBS routines at once, CORES solvers each: the verdicts do not depend on the load (resource caps)
     got = set(); bad = 0
     with ThreadPoolExecutor(jobs) as ex:
@@ -106,7 +145,8 @@ def main():
             print(line, flush=True)
             bad += not ok
             got.update(errs)
-    exp = {e for e in expected() if not only or e[0] in only}
+    exp = {(whole(e[0]), e[1]) for e in expected() if not only or e[0] in only or whole(e[0]) in map(whole, only)}
+    got = {(whole(e[0]), e[1]) for e in got}
     for e in sorted(got - exp):
         print(f"UNEXPECTED failure: {e[0]} at {e[1]}"); bad += 1
     for e in sorted(exp - got):

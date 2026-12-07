@@ -47,6 +47,8 @@ fn set(st: &mut State, v: &Var, x: Option<Val>) {
 pub enum Seen<'a> {
     Load(&'a Stmt, Option<Val>),
     Store(&'a Stmt, Option<Val>),
+    /// a call, with r1's value before it (pcvr decides the call's stack geometry from it)
+    Call(&'a Stmt, Option<Val>),
 }
 
 /// The transfer function of a statement list from state `st`: the rewritten statements (each load
@@ -94,10 +96,10 @@ pub fn walk(
                 }
             }
             Stmt::Call(c) => {
+                out.push(f(Seen::Call(s, st.get(&Var::Reg("r1".into())).copied())));
                 for r in outs(c) {
                     st.remove(&Var::Reg(r));
                 }
-                out.push(s.clone());
             }
             Stmt::If(c, a, b) => {
                 let (a2, ja) = walk(a, st.clone(), outs, f);
@@ -136,7 +138,7 @@ pub fn analyse(cfg: &Cfg, outs: &dyn Fn(&str) -> Vec<String>) -> BTreeMap<u64, S
     while let Some(p) = work.pop_front() {
         let st: State = inn[&p].iter().filter(|(k, _)| !matches!(k, Var::Tmp(_))).map(|(k, v)| (k.clone(), *v)).collect();
         let (_, jumps) = walk(&cfg.insns[&p].body, st, outs, &mut |s| match s {
-            Seen::Load(x, _) | Seen::Store(x, _) => x.clone(),
+            Seen::Load(x, _) | Seen::Store(x, _) | Seen::Call(x, _) => x.clone(),
         });
         for (q, s) in jumps {
             if !cfg.insns.contains_key(&q) {

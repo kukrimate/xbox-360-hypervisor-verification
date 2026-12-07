@@ -1,0 +1,2 @@
+method A(x: bv64) returns (y: bv64) ensures y == x & 0x346 { y := (if x & 0x8000000000000000 != 0 then 0xffffffffffffffff else (0x346 as bv64)) & 0xffffffffffffffff; y := x & (0x346 as bv64); }
+method B(x: bv64) returns (y: bv64) ensures y == x & 0x346 { y := (if x & 0x8000000000000000 != 0 then 0xffffffffffffffff else (var k: bv64 := 0x346; k)) & 0xffffffffffffffff; y := x & (var k: bv64 := 0x346; k); }

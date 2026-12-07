@@ -7,7 +7,9 @@
 # (doc/dafny-spike-report.md, "Solver configuration"). smt.relevancy=1 replaces Z3's default 2, under
 # which a goal f(a) == f(b) with a == b by bit-vector reasoning took 17 s or timed out
 # (probe/p10-p12.dfy).
-# /restartProver: a fresh Z3 for each verification condition. Costs still vary between runs (0x36's
+# RESTART=1: /restartProver, a fresh Z3 for each verification condition. Off by default since
+# 2026-12-07: it doubled the CPU (FMake: 410 -> 211 s at 6 cores, same verdicts; each fresh Z3
+# re-reads the background, doc/pcvr-design.md §21); kept for the huge methods, where: Costs still vary between runs (0x36's
 # H36_c4634: largest goal 207M in one run, 395M in the corpus), but a piece's Z3 processes no longer
 # grow (H36_c4718: 10 GB at 12 cores, 20 GB at 8 without; doc/pcvr-design.md §20).
 # --type-system-refresh: Dafny 4's default type inference took >15 min on H36 (1 MB, ~34000 untyped
@@ -19,6 +21,6 @@ export DOTNET_CLI_HOME=$T/dotnet-home TMPDIR=$T/tmp DOTNET_CLI_TELEMETRY_OPTOUT=
 exec systemd-run --user --scope --quiet -p MemoryMax=${MEM:-112G} -p MemorySwapMax=0 \
   timeout ${WALL:-7200} $T/dafny-x/dafny/dafny verify --allow-warnings --type-system-refresh --cores ${CORES:-4} \
   --boogie /proverOpt:O:smt.case_split=1 --boogie /proverOpt:O:smt.relevancy=1 \
-  --boogie /restartProver \
+  ${RESTART:+--boogie /restartProver} \
   --verification-time-limit ${VTL:-60} \
   --boogie /proverOpt:O:memory_max_size=${ZMEM:-8000} "$@"

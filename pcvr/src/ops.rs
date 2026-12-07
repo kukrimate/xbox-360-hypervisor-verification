@@ -7,8 +7,21 @@ pub fn mask(sz: u64) -> u64 {
 fn m(sz: u64) -> String {
     format!("0x{:x}", mask(sz))
 }
+/// a constant: a plain literal, typed bv64 by its context. `(c as bv64)` made a range-check goal
+/// per constant (FMake: 360 of its 1940 goals, 12% of its time; 2026-12-07)
 pub fn konst(v: u64) -> String {
-    format!("(0x{v:x} as bv64)")
+    format!("0x{v:x}")
+}
+/// a shift by a constant: a divide or multiply by its power of two. `x >> 8` made two goals (the
+/// amount's conversion and its width) per shift; these are exact for k < 64, and Z3 rewrites
+/// them to shifts (2026-12-07, doc/pcvr-design.md §21)
+pub fn shr_k(a: &str, k: u64) -> String {
+    assert!(k < 64);
+    format!("(({a}) / 0x{:x})", 1u64 << k)
+}
+pub fn shl_k(a: &str, k: u64) -> String {
+    assert!(k < 64);
+    format!("(({a}) * 0x{:x})", 1u64 << k)
 }
 pub fn trunc(sz: u64, a: &str) -> String {
     if sz >= 8 {
@@ -35,9 +48,9 @@ pub fn twocomp(sz: u64, a: &str) -> String {
 /// == != <
 pub fn cmp(op: &str, sz: u64, a: &str, b: &str) -> String {
     if sz >= 8 {
-        return format!("(if ({a}) {op} ({b}) then 1 as bv64 else 0)");
+        return format!("(if ({a}) {op} ({b}) then B1 else 0)");
     }
-    format!("(if (({a}) & {M}) {op} (({b}) & {M}) then 1 as bv64 else 0)", M = m(sz))
+    format!("(if (({a}) & {M}) {op} (({b}) & {M}) then B1 else 0)", M = m(sz))
 }
 pub fn sext(insz: u64, outsz: u64, a: &str) -> String {
     let sign = 1u64 << (8 * insz - 1);
@@ -50,13 +63,13 @@ pub fn sext(insz: u64, outsz: u64, a: &str) -> String {
 }
 pub fn sless(sz: u64, a: &str, b: &str) -> String {
     let f = |x: &str| format!("({} ^ 0x8000000000000000)", sext(sz, 8, x));
-    format!("(if {} < {} then 1 as bv64 else 0)", f(a), f(b))
+    format!("(if {} < {} then B1 else 0)", f(a), f(b))
 }
 pub fn carry(sz: u64, a: &str, b: &str) -> String {
     if sz == 8 {
-        format!("(if ({a}) + ({b}) < ({a}) then 1 as bv64 else 0)")
+        format!("(if ({a}) + ({b}) < ({a}) then B1 else 0)")
     } else {
-        format!("(if ((({a}) & {M}) + (({b}) & {M})) >> {W} != 0 then 1 as bv64 else 0)", M = m(sz), W = 8 * sz)
+        format!("(if {} != 0 then B1 else 0)", shr_k(&format!("(({a}) & {M}) + (({b}) & {M})", M = m(sz)), 8 * sz))
     }
 }
 /// << >>
@@ -74,7 +87,7 @@ pub fn zext(insz: u64, outsz: u64, a: &str) -> String {
     format!("(({a}) & {})", m(insz.min(outsz)))
 }
 pub fn subpiece(insz: u64, c: u64, outsz: u64, a: &str) -> String {
-    format!("(((({a}) & {}) >> {}) & {})", m(insz), 8 * c, m(outsz))
+    format!("({} & {})", shr_k(&format!("({a}) & {}", m(insz)), 8 * c), m(outsz))
 }
 pub fn bool_negate(a: &str) -> String {
     format!("((({a}) ^ 1) & 0xff)")
@@ -85,10 +98,10 @@ pub fn bool_bin(op: &str, a: &str, b: &str) -> String {
 }
 /// read sz bytes at bit shift sh of a register
 pub fn regrd(sh: u64, sz: u64, r: &str) -> String {
-    format!("((({r}) >> {sh}) & {})", m(sz))
+    format!("({} & {})", shr_k(r, sh), m(sz))
 }
 /// write sz bytes at bit shift sh of a register of rsz bytes
 pub fn regwr(rsz: u64, sh: u64, sz: u64, r: &str, v: &str) -> String {
     let keep = mask(rsz) & !((mask(sz) as u128) << sh) as u64;
-    format!("((({r}) & 0x{keep:x}) | ((({v}) & {}) << {sh}))", m(sz))
+    format!("((({r}) & 0x{keep:x}) | {})", shl_k(&format!("({v}) & {}", m(sz)), sh))
 }

@@ -241,6 +241,32 @@ Goals, for every reachable state and every thread:
   - A callee given a pointer into the frame has a hole that overlaps the frame, which fails
     `N_Miss`. That is a false alarm, not an unsoundness.
 
+- **A17 stack geometry decided by the translator** *(user, 2026-12-07)*: pcvr decides, by integer
+  arithmetic over constant offsets from the entry r1, the stack facts of each call, and emits them
+  as assumptions (`assume {:axiom}`), not goals ([pcvr-design.md](pcvr-design.md) §21):
+  - the callee's stack hole lies in the routine's hole (`HoleIn`; a callee with no hole trivially);
+  - each slot live after the call lies outside the callee's hole (`Clear`);
+  - the stack arguments a `stackargs` callee reads miss every lifted slot (`N_Args`);
+  - a lifted slot's address is entry r1 plus its offset ("the lifted slot").
+  - **What is trusted:** pcvr's stack analysis (`stack.rs`: r1 as entry r1 + c at each
+    instruction, through calls that restore r1) and its interval checks (`emit.rs`: `iv_in`,
+    `iv_apart`). A check that fails or cannot be made (a size or base not constant) leaves the goal
+    as before, so a false fact is never assumed.
+  - **What is still proved:** per method, the one goal the decided facts rest on, that the
+    routine's hole lies in its thread's stack block (`HoleInStk`, from its `requires`); and once,
+    that integer-apart and integer-contained ranges of such a hole are apart and contained as real
+    addresses (`GeomHole`, `GeomClear`, `GeomApart`, `GeomNone` in lib/Lift.dfy, verified by
+    tests/Platform.dfy).
+  - **Why:** these facts are known to pcvr from constants it computes. As SMT goals they were
+    64-bit modular arithmetic over values the solver had to recover from the whole method: the
+    most expensive goals of small routines (KeyHmac) and the cause of earlier time-outs (FLoad's
+    `Clear` goals at 0x26528, FMake's `N_Args` at 0x26774).
+  - **Evidence:** the facts are integer comparisons of constants pcvr prints in the generated
+    Dafny (`// pcvr ...` on each assumption), so each can be checked by reading. Mutation tests
+    with corrupted offsets (a hole one slot too large) are to follow (tests/mutants.py).
+  - Not trusted: the other changes of pcvr-design.md §21 (cut points placed by pcvr, the facts
+    they carry, batching). Each carried fact is a precondition Dafny proves at the cut.
+
 ## 3. Definitions
 ### 3.1 Locations
 A location is a triple (sel, w, PA) (A3).
@@ -644,8 +670,8 @@ memory kept outside this thread's stack below the pushed r2, and `ExitOK` (G1):
   (P + 0x602) and, as `Mirror`, `0x2e2e0` (FINDINGS D17). 0x38 itself (`0x7a90`, `H38`): FAILS
   exactly at its own lockless key-area writes `0x7c6c`, `0x7ca0`, `0x7cac`, `0x7cb4` (the slots of
   ids below 0x39 and 0x44) and `0x7d6c` (the clear of B + 0xfd80), FINDINGS D9.
-- ASSUMED (the dispatcher's result depends on them): the other 33 distinct targets of the table
-  (corpus 2026-12-07).
+- ASSUMED (the dispatcher's result depends on them): the other 32 distinct targets (33 entries)
+  of the table (corpus 2026-12-07).
   `tests/corpus.py` prints the list. The Lean results below are the work to redo. Blocked so far:
   0x6b and others (stores into the key area at 0x76_01ee_0000 through the pointers
   boot writes at r2 + 0x1_63c0..0x1_6660, §5.5: the census finds most of it written with no lock, an

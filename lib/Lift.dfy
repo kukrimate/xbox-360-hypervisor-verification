@@ -208,3 +208,41 @@ lemma StackApart(h1: bv64, a: bv64, n: bv64, b: bv64, m: bv64)
   assert RealAddr(a) == a + 0x100_0000_0000 && RealAddr(b) == b + 0x100_0000_0000;
   assert a - b <= 0x2000 && m <= a - b;
 }
+
+// pcvr decides the stack geometry of a call from constant offsets (doc/pcvr-design.md, Stack
+// geometry): sound by these lemmas. Y = r1_0 - H, the routine's hole [Y, Y + M) in the stack.
+// a sub-range [x, x + n) of the hole (at offset x - y): the callee's hole is in ours
+lemma GeomHole(h1: bv64, x: bv64, n: bv64, y: bv64, m: bv64)
+  requires HoleInStk(h1, y, m) && x - y <= m && n <= m - (x - y)
+  ensures HoleIn(h1, RealAddr(x), n, RealAddr(y), m)
+{ reveal StackHoleOK(); HoleInStack(h1, x, n, y, m); }
+// two sub-ranges of the hole, apart as effective addresses: apart as real addresses
+lemma GeomClear(h1: bv64, x: bv64, n: bv64, s: bv64, k: bv64, y: bv64, m: bv64)
+  requires HoleInStk(h1, y, m) && x - y <= m && n <= m - (x - y) && s - y <= m && k <= m - (s - y)
+  requires Clear(x, n, s, k)
+  ensures Clear(RealAddr(x), n, RealAddr(s), k)
+{ reveal RealAddr(); reveal ValidH1(); }
+lemma GeomApart(h1: bv64, q: bv64, n: bv64, s: bv64, k: bv64, y: bv64, m: bv64)
+  requires HoleInStk(h1, y, m) && q - y <= m && n <= m - (q - y) && s - y <= m && k <= m - (s - y)
+  requires Apart(q, n, s, k)
+  ensures Apart(RealAddr(q), n, RealAddr(s), k)
+{ reveal RealAddr(); reveal ValidH1(); }
+// a callee with no hole (0, 0): its hole lies in ours and misses every slot (the empty range)
+lemma GeomNone(h1: bv64, lo: bv64, len: bv64, x: bv64, m: bv64)
+  requires 1 <= m <= 8
+  ensures HoleIn(h1, 0, 0, lo, len) && Clear(0, 0, RealAddr(x), m)
+{
+  reveal HoleIn();
+  assert RealAddr(x) <= 0x3ff_ffff_ffff by { reveal RealAddr(); }
+}
+
+// Two environment steps under the same `own` compose to one: Rely and StackKeepX are transitive
+// (the reduction that drops Env after steps that touch only registers and the own stack).
+lemma EnvMerge(h1: bv64, own: bv16, m0: Mem, m1: Mem, m2: Mem)
+  requires Rely(h1, own, m0, m1) && Rely(h1, own, m1, m2)
+  requires StackKeepX(h1, 0, 0, m0, m1) && StackKeepX(h1, 0, 0, m1, m2)
+  ensures Rely(h1, own, m0, m2) && StackKeepX(h1, 0, 0, m0, m2)
+{ reveal Rely(); reveal StackKeepX(); }
+lemma EnvRefl(h1: bv64, own: bv16, m: Mem)
+  ensures Rely(h1, own, m, m) && StackKeepX(h1, 0, 0, m, m)
+{ reveal Rely(); reveal StackKeepX(); }

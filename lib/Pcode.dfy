@@ -6,6 +6,9 @@
 // Big-endian byte order applies only to memory and to the register file (see Mem.dfy and
 // the translator's register mapping); the operations below are on values.
 
+// the value 1 at bv64, for `if c then B1 else 0`: `1 as bv64` was a range-check goal each
+// (pcvr ops.rs, 2026-12-07)
+const B1: bv64 := 1
 function Mask(sz: nat): bv64
   requires 1 <= sz <= 8
 {

@@ -571,6 +571,8 @@ pub fn gen(p: &Program, r: &Routine, cfg: &Cfg, slots: &[Slot], contracts: &BTre
     l.push("}".into());
     let mentions_mem = r.requires.iter().chain(r.ensures.iter()).chain(r.ghost.iter()).any(|e| idents(e).iter().any(|w| w == "mem"));
     let contract = Contract {
+        r1h1: crate::emit::r1h1_of(&r.requires),
+        keeps_own: r.ghost.is_none(),
         name: n.clone(),
         entry: cfg.entry,
         params: f.clone(),

@@ -626,6 +626,9 @@ lemma KeptCall(h1: bv64, lo: bv64, len: bv64, lo2: bv64, len2: bv64, m0: Mem, m1
 opaque ghost predicate StackHoleOK(h1: bv64, x: bv64, n: bv64, y: bv64, m: bv64) {
   ValidH1(h1) && y - h1 < 0x2000 && m <= 0x2000 - (y - h1) && x - y <= m && n <= m - (x - y)
 }
+// the routine's hole [y, y + m) in its thread's stack block: the one goal pcvr's stack geometry
+// rests on (emit.rs; GeomHole, GeomClear, GeomApart in lib/Lift.dfy)
+predicate HoleInStk(h1: bv64, y: bv64, m: bv64) { ValidH1(h1) && y - h1 < 0x2000 && m <= 0x2000 - (y - h1) }
 lemma HoleInStack(h1: bv64, x: bv64, n: bv64, y: bv64, m: bv64)
   requires StackHoleOK(h1, x, n, y, m)
   ensures HoleIn(h1, RealAddr(x), n, RealAddr(y), m)
