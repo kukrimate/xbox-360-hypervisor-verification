@@ -1,5 +1,8 @@
 # build output (pcvr/target is a symlink to /llm: the root disk is full)
 pcvr/target
+
+# the binary under verification
+hv.bin
 # generated Dafny and logs (tests/corpus.py, tests/mutants.py), lift output
 out/
 mut/
